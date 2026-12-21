@@ -2,14 +2,12 @@ import json, os, subprocess, httpx, pytest
 from websockets.sync.client import connect
 
 def test_rustygate_dialog_session(ipyai, gateway, tmp_path):
-    "An idle owner stops its process, a borrower leaves it running, and neither destroys another profile's terminal."
+    "An idle owner stops its kernel. A borrower leaves it running."
     def submit(lines):
         return subprocess.run([ipyai, '--gateway', gateway, 'work.ipynb'], input=lines, text=True, capture_output=True, timeout=20)
     def cells(): return json.loads((tmp_path/'work.ipynb').read_text())['cells']
 
     with httpx.Client(base_url=gateway) as http:
-        peer = {'x-api-token':'another-user:test-signature'}
-        http.post('/api/terminals', headers=peer, json={'name':'external','path':'work.ipynb'}).raise_for_status()
         run = submit('x = 6\nx * 7\n')
         assert run.returncode == 0 and run.stdout.splitlines() == ['42'], run.stderr
         assign, result = cells()
@@ -20,7 +18,6 @@ def test_rustygate_dialog_session(ipyai, gateway, tmp_path):
         opened = http.post('/api/kernels', json={'path':'work.ipynb'}).raise_for_status()
         kid = opened.json()['id']
         assert opened.status_code==201 and all(k['id']!=kid for k in previous)
-        assert http.get('/api/terminals/external', headers=peer).raise_for_status().json()['alive']
         run = submit(f":run {assign['id']}\nx += 1\n1/0\nx * 7\n")
         assert run.returncode != 0 and 'ZeroDivisionError' in run.stdout and run.stdout.splitlines()[-1] == '49'
         assert http.get(f'/api/kernels/{kid}').is_success
@@ -36,8 +33,7 @@ def test_rustygate_dialog_session(ipyai, gateway, tmp_path):
 
 
 def test_reconnect_preserves_running_cell_and_peer(terminal, gateway, tmp_path):
-    session, line, screen = terminal
-    screen('»»»')
+    pane, line, screen = terminal
     gate = tmp_path/'release'
     os.mkfifo(gate)
     with httpx.Client(base_url=gateway) as http:
@@ -54,8 +50,8 @@ def test_reconnect_preserves_running_cell_and_peer(terminal, gateway, tmp_path):
             screen(r"(?ms)b'!'$.*?^ +\[Alt-C code\]")
             line("f'execution count: {runs}'")
             screen(r"(?m)execution count: \d+'$")
-            session.pane.send_keys('C-d')
-            assert session.pane.wait(5000) == 0
+            pane.send_keys('C-d')
+            assert pane.wait(5000) == 0
             assert http.get(endpoint).raise_for_status().json()['connections'] == 1
     first, counter = json.loads((tmp_path/'keys.ipynb').read_text())['cells']
     assert first['outputs'][-1]['data']['text/plain'] == "b'!'"

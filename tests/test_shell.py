@@ -1,10 +1,9 @@
 import httpx, os, select
+from fastmux.core import tmux
 
 def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
-    session, line, screen = terminal
-    pane = session.pane
+    pane, line, screen = terminal
     (tmp_path/'initial'/'room').mkdir(parents=True)
-    screen('»»»')
     terminals = f'{gateway}/api/terminals'
     httpx.post(terminals, json={'name':'other-client', 'path':'keys.ipynb'}).raise_for_status()
     line("import os; os.chdir('initial'); print('kernel starts in', os.path.basename(os.getcwd()))")
@@ -57,7 +56,7 @@ def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
     screen(r'(?m)^direct-42$')
     pane.send_keys('C-]')
     screen(r'(?m)^»»» *\Z')
-    session.windows[0].resize(width=47, height=13)
+    tmux(pane.window_id).resize(width=47, height=13)
     line('!stty size')
     screen(r'(?m)\b13 47$')
     kernel, = httpx.get(f'{gateway}/api/kernels').json()

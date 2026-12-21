@@ -13,12 +13,9 @@ fn revision() -> usize {
 
 #[derive(Debug)]
 pub struct Cell {
-    raw: Value,
-    pub revision: usize,
+    raw: Value, pub revision: usize,
     // Markdown chunks are a projection of a particular execution, not notebook outputs.
-    prompt_run: Option<String>,
-    draft: Option<String>,
-    saw_add: bool,
+    prompt_run: Option<String>, draft: Option<String>, saw_add: bool,
 }
 
 impl Cell {
@@ -105,7 +102,11 @@ impl Cell {
 pub struct View { pub cells: Vec<Cell>, pub notices: Vec<(Option<String>, String)> }
 
 impl View {
-    pub fn new(cells: &[Value]) -> Self { let mut view = Self::default(); view.reload(cells); view }
+    pub fn new(cells: &[Value]) -> Self {
+        let mut view = Self::default();
+        view.reload(cells);
+        view
+    }
     pub fn reload(&mut self, cells: &[Value]) { self.cells = cells.iter().cloned().map(|c| Cell::new(c, false)).collect(); }
     pub fn notice(&mut self, message: impl Into<String>) { self.notices.push((self.cells.last().map(|c| c.id().into()), message.into())); }
     pub fn get(&self, id: &str) -> Option<&Cell> { self.cells.iter().find(|c| c.id() == id) }

@@ -128,11 +128,12 @@ impl Shell {
         let directly_attached = self.pending.is_none();
         let mut keys = [0; 8192];
         let mut utf8 = Vec::new();
-        if self.pending.as_ref().is_none_or(|p| p.unsent.is_none()) { tty.alternate(true)?; tty.write(&self.vt.screen().state_formatted())?; }
+        if self.pending.as_ref().is_none_or(|p| p.unsent.is_none()) {
+            tty.alternate(true)?;
+            tty.write(&self.vt.screen().state_formatted())?;
+        }
         loop {
-            if let Some((text, ec)) = self.vt.callbacks_mut().finished.take() && let Some(p) = self.pending.take() {
-                return Ok(End::Recorded(p.id, text, ec));
-            }
+            if let Some((text, ec)) = self.vt.callbacks_mut().finished.take() && let Some(p) = self.pending.take() { return Ok(End::Recorded(p.id, text, ec)); }
             if self.vt.callbacks().at_prompt && let Some(cmd) = self.pending.as_mut().and_then(|p| p.unsent.take()) {
                 tty.alternate(true)?;
                 let (screen, capture) = self.vt.screen_and_callbacks_mut();
@@ -213,7 +214,8 @@ pub async fn enter(s: &mut Session, tty: &mut Tty, cmd: Option<&str>, target: Op
             };
             close?;
             let (screen, capture) = sh.vt.screen_and_callbacks_mut();
-            let output = if sh.pending.as_ref().is_some_and(|p| p.unsent.is_some()) { "[shell exited before running the command]".into() } else { capture.finish(screen) };
+            let output = if sh.pending.as_ref().is_some_and(|p| p.unsent.is_some()) { "[shell exited before running the command]".into() }
+            else { capture.finish(screen) };
             (sh.pending.map(|p| p.id), output, ec, None)
         }
     };

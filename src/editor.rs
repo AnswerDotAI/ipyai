@@ -23,20 +23,23 @@ impl Draft {
         fn distance<'a>(it: impl Iterator<Item = &'a str>) -> usize {
             let mut it = it.peekable();
             let mut bytes = 0;
-            for word in [false, true] {
-                while let Some(g) = it.next_if(|g| g.starts_with(char::is_alphanumeric) == word) { bytes += g.len(); }
-            }
+            for word in [false, true] { while let Some(g) = it.next_if(|g| g.starts_with(char::is_alphanumeric) == word) { bytes += g.len(); } }
             bytes
         }
-        if back { self.pos - distance(self.text[..self.pos].graphemes(true).rev()) }
-        else { self.pos + distance(self.text[self.pos..].graphemes(true)) }
+        if back { self.pos - distance(self.text[..self.pos].graphemes(true).rev()) } else { self.pos + distance(self.text[self.pos..].graphemes(true)) }
     }
 
     pub fn cut(&mut self, a: usize, b: usize) {
-        if a < b { self.cut = self.text.drain(a..b).collect(); self.pos = a; }
+        if a < b {
+            self.cut = self.text.drain(a..b).collect();
+            self.pos = a;
+        }
     }
 
-    pub fn yank(&mut self) { self.text.insert_str(self.pos, &self.cut); self.pos += self.cut.len(); }
+    pub fn yank(&mut self) {
+        self.text.insert_str(self.pos, &self.cut);
+        self.pos += self.cut.len();
+    }
 
     pub fn backspace(&mut self) {
         let end = self.pos;

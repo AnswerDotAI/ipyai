@@ -190,7 +190,7 @@ impl Session {
 
     pub async fn save_input(&self, kind: &str, content: &str, replace: Option<&str>) -> Result<String> {
         let mut msg = if kind == "shell" { json!({"msg_type":"code", "content":format!("!{content}"), "mergemeta":{"ipyai_shell":true}}) }
-            else { json!({"msg_type":kind, "content":content}) };
+        else { json!({"msg_type":kind, "content":content}) };
         if let Some(id) = replace {
             msg["output"] = "".into();
             self.update(id, msg, true).await?;
@@ -281,7 +281,7 @@ impl Session {
         }
         let terms: Vec<Value> = request(self.http.get(format!("{}/api/terminals", self.base)).query(&[("path", path)])).await?.json().await?;
         if !terms.is_empty() { return Ok(()); }
-        // Gateway DELETE also destroys other profiles' notebook terminals. Stop only the kernel process.
+        // Gateway DELETE also destroys terminals bound to this notebook. Stop only the kernel process.
         self.send("control", "shutdown_request", json!({"restart": false}), &json!({})).await?;
         while self.kernel_model().await?.is_some_and(|m| m["execution_state"] != "dead") { tokio::time::sleep(Duration::from_millis(100)).await; }
         Ok(())

@@ -1,6 +1,7 @@
 import json, re, httpx, pytest
 from threading import Event, Thread
 from wsgiref.simple_server import make_server
+from fastmux.core import tmux
 
 STEPS = [f'step-{i:02}' for i in range(16)]
 
@@ -42,9 +43,7 @@ def model_url(model_gate):
         finally: server.shutdown()
 
 def test_conversation_context_and_live_view(terminal, gateway, tmp_path):
-    session, line, screen = terminal
-    pane = session.pane
-    screen('»»»')
+    pane, line, screen = terminal
     pane.send_keys('abs()', 'Left', 'M-.')
     screen(r'(?m)^»»» abs\(-81\)\s*\Z')
     pane.send_keys('Right', 'Enter')
@@ -89,17 +88,15 @@ def test_conversation_context_and_live_view(terminal, gateway, tmp_path):
     assert cell['metadata']['skipped'] and ''.join(cell['outputs'][0]['data']['text/markdown']) == 'Corrected reply.'
 
 def test_typed_prompt_streams_through_tool_and_resize(terminal, tmp_path, model_gate):
-    session, line, screen = terminal
-    pane = session.pane
-    screen('»»»')
+    pane, line, screen = terminal
     line('  .Multiply six by my number.')
     screen(r'(?m)^Multiplier\? *$')
     assert 'step-15' in pane.capture().text
-    session.windows[0].resize(width=36, height=10)
+    tmux(pane.window_id).resize(width=36, height=10)
     screen(r'(?m)step-15 verifying native *$')
     line('7')
     screen(r'(?s)The answer is 42\..*Alt-C code')
-    session.windows[0].resize(width=80, height=14)
+    tmux(pane.window_id).resize(width=80, height=14)
     screen(r'ctx .* \(15%\)')
     arrived, release = model_gate
     release.clear()

@@ -3,14 +3,15 @@ use std::{borrow::Cow, collections::{HashSet, VecDeque}, future::Future, io::{se
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use teleprint::{Hit, Transcript, tty::{cursor_position, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind, Tty}};
+use teleprint::{
+    Hit, Transcript, tty::{Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind, Tty, cursor_position}
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::{browser::{Action, Browser, Focus}, display::{Display, Frame}, editor::Draft, gateway::Session, suggestions::Suggestion, view::{Cell, View}};
 
-const HELP: &str =
-    "Alt-C code  Alt-P prompt  Alt-S shell  .prompt  ;code  !shell  Ctrl-T transcript  Ctrl-C interrupt\n:note TEXT   :run / :skip / :delete / :edit / :retry ID   :quit";
-const SPINNER: &[char] = &['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+const HELP: &str = "Alt-C code  Alt-P prompt  Alt-S shell  .prompt  ;code  !shell  Ctrl-T transcript  Ctrl-C interrupt\n:note TEXT   :run / :skip / :delete / :edit / :retry ID   :quit";
+const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 struct Input { header: Value, prompt: String, password: bool, draft: Draft }
 struct Query { id: String, source: String, pos: usize, enter: bool }
@@ -43,11 +44,8 @@ fn route<'a>(line: &'a str, mode: &'static str) -> (&'static str, Cow<'a, str>) 
     if mode == "note" { return (mode, line.into()); }
     let s = line.trim_start();
     match s.as_bytes().first() {
-        Some(b'.') if mode != "prompt" => ("prompt", s[1..].into()),
-        Some(b';') if mode != "code" => ("code", line.replacen(';', "", 1).into()),
-        Some(b'!') if mode != "shell" && !s[1..].trim().is_empty() => ("shell", s[1..].into()),
-        Some(b'%') => ("code", line.into()),
-        _ => (mode, line.into())
+        Some(b'.') if mode != "prompt" => ("prompt", s[1..].into()), Some(b';') if mode != "code" => ("code", line.replacen(';', "", 1).into()),
+        Some(b'!') if mode != "shell" && !s[1..].trim().is_empty() => ("shell", s[1..].into()), Some(b'%') => ("code", line.into()), _ => (mode, line.into())
     }
 }
 
@@ -81,12 +79,16 @@ fn text<'a>(v: &'a Value, field: &str) -> &'a str { v[field].as_str().unwrap_or_
 fn message_type(m: &Value) -> &str { m["header"]["msg_type"].as_str().or(m["msg_type"].as_str()).unwrap_or_default() }
 
 impl App {
-    fn set_mode(&mut self, mode: &'static str) { self.history = None; self.edit = None; self.mode = mode; }
+    fn set_mode(&mut self, mode: &'static str) {
+        self.history = None;
+        self.edit = None;
+        self.mode = mode;
+    }
 
     fn new(cells: &[Value]) -> Self {
         Self { view: View::new(cells), dirty_code: HashSet::new(), mode: "code", draft: Draft::default(), busy: None, shell: None, edit: None, query: None,
-            input: None, history: None, browse: None, context: None, queued: VecDeque::new(), suggestion: Suggestion::None, fim: None,
-            fence_index: None, spin: 0 }
+            input: None, history: None, browse: None, context: None, queued: VecDeque::new(), suggestion: Suggestion::None, fim: None, fence_index: None,
+            spin: 0 }
     }
 
     async fn input(&mut self, s: &mut Session, kind: &str, content: &str, replace: Option<String>) -> Result<()> {
@@ -138,7 +140,8 @@ impl App {
             }
         } else if let Some((id, edit)) = &self.edit && *edit != Edit::Retry {
             let fields = if *edit == Edit::Reply { json!({"output": line}) }
-                else if self.mode == "shell" { json!({"content": format!("!{line}")}) } else { json!({"content": line}) };
+            else if self.mode == "shell" { json!({"content": format!("!{line}")}) }
+            else { json!({"content": line}) };
             s.update(id, fields, false).await?;
             self.edit = None;
         } else if !line.trim().is_empty() {
@@ -163,7 +166,8 @@ impl App {
     fn history(&mut self, up: bool) {
         if !up && self.history.is_none() { return; }
         let mut seen = HashSet::new();
-        let choices: Vec<_> = self.view.cells.iter().rev().filter(|c| c.input_mode() == self.mode).map(Cell::input_text).filter(|s| seen.insert(s.clone())).collect();
+        let choices: Vec<_> =
+            self.view.cells.iter().rev().filter(|c| c.input_mode() == self.mode).map(Cell::input_text).filter(|s| seen.insert(s.clone())).collect();
         let (n, old) = self.history.get_or_insert_with(|| (0, self.draft.text.clone()));
         *n = (if up { *n + 1 } else { n.saturating_sub(1) }).min(choices.len());
         self.draft.set(if *n == 0 { old.clone() } else { choices[*n - 1].clone() });
@@ -183,7 +187,7 @@ impl App {
         let mut bar = format!("\x1b[33m{spin} \x1b[0;2m");
         let mut col = 2;
         let mut hits = Vec::new();
-        for (mode, label) in [("code","Alt-C code"), ("prompt","Alt-P prompt"), ("shell","Alt-S shell")] {
+        for (mode, label) in [("code", "Alt-C code"), ("prompt", "Alt-P prompt"), ("shell", "Alt-S shell")] {
             let end = col + label.len() + 2;
             hits.push((col..end, mode));
             bar += &if mode == self.mode { format!("\x1b[4m[{label}]\x1b[24m") } else { format!(" {label} ") };
@@ -196,9 +200,7 @@ impl App {
         (bar, hits)
     }
 
-    fn mode_at_col(&self, col: usize) -> Option<&'static str> {
-        self.mode_bar().1.into_iter().find(|(range, _)| range.contains(&col)).map(|(_, mode)| mode)
-    }
+    fn mode_at_col(&self, col: usize) -> Option<&'static str> { self.mode_bar().1.into_iter().find(|(range, _)| range.contains(&col)).map(|(_, mode)| mode) }
 
     fn tail(&self, width: u16) -> (String, Option<usize>, Option<usize>) {
         if let Some(i) = &self.input {
@@ -209,12 +211,11 @@ impl App {
         let mut rows = self.suggestion.rows(width);
         let hint = if let Some((id, edit)) = &self.edit {
             Some(match edit {
-                Edit::Retry => format!("retry {id} (discards later cells)"),
-                Edit::Reply => format!("edit reply {id}"),
-                Edit::Source => format!("edit {id}"),
+                Edit::Retry => format!("retry {id} (discards later cells)"), Edit::Reply => format!("edit reply {id}"), Edit::Source => format!("edit {id}")
             })
         } else if self.shell.is_some() { Some("opening shell; Ctrl-C cancels".into()) }
-        else if self.mode == "note" { Some("[note]".into()) } else { None };
+        else if self.mode == "note" { Some("[note]".into()) }
+        else { None };
         if let Some(s) = hint { rows.extend(teleprint::wrap(&format!("\x1b[33m{s}\x1b[0m"), width)); }
         let status = rows.len();
         rows.push(teleprint::wrap(&self.mode_bar().0, width).into_iter().next().unwrap_or_default());
@@ -350,19 +351,13 @@ impl App {
 
 fn edit_key(d: &mut Draft, k: KeyEvent) {
     match (k.modifiers, k.code) {
-        (M::CONTROL, K::Char('a')) | (_, K::Home) => d.pos = 0,
-        (M::CONTROL, K::Char('e')) | (_, K::End) => d.pos = d.text.len(),
-        (M::CONTROL, K::Char('b')) | (_, K::Left) => d.left(),
-        (M::CONTROL, K::Char('f')) | (_, K::Right) => d.right(),
+        (M::CONTROL, K::Char('a')) | (_, K::Home) => d.pos = 0, (M::CONTROL, K::Char('e')) | (_, K::End) => d.pos = d.text.len(),
+        (M::CONTROL, K::Char('b')) | (_, K::Left) => d.left(), (M::CONTROL, K::Char('f')) | (_, K::Right) => d.right(),
         (M::ALT, K::Char('b' | 'f')) => d.pos = d.word(k.code == K::Char('b')),
-        (M::CONTROL, K::Char('w')) | (M::ALT, K::Backspace) => d.cut(d.word(true), d.pos),
-        (M::CONTROL, K::Char('u')) => d.cut(0, d.pos),
-        (M::CONTROL, K::Char('k')) => d.cut(d.pos, d.text.len()),
-        (M::CONTROL, K::Char('y')) => d.yank(),
-        (_, K::Backspace) => d.backspace(),
+        (M::CONTROL, K::Char('w')) | (M::ALT, K::Backspace) => d.cut(d.word(true), d.pos), (M::CONTROL, K::Char('u')) => d.cut(0, d.pos),
+        (M::CONTROL, K::Char('k')) => d.cut(d.pos, d.text.len()), (M::CONTROL, K::Char('y')) => d.yank(), (_, K::Backspace) => d.backspace(),
         (M::CONTROL, K::Char('d')) | (_, K::Delete) => d.delete(),
-        (m, K::Char(c)) if !m.intersects(M::CONTROL | M::ALT) => d.insert(c.encode_utf8(&mut [0; 4])),
-        _ => (),
+        (m, K::Char(c)) if !m.intersects(M::CONTROL | M::ALT) => d.insert(c.encode_utf8(&mut [0; 4])), _ => ()
     }
 }
 
@@ -379,9 +374,9 @@ impl App {
                 s.interrupt().await?;
                 if self.input.is_none() && self.draft.text.is_empty() && self.edit.is_none()
                     && let Some(prompt) = self.busy.as_mut().and_then(|r| r.unanswered.take()) {
-                    self.mode = "prompt";
-                    self.draft.set(prompt);
-                }
+                        self.mode = "prompt";
+                        self.draft.set(prompt);
+                    }
                 self.input = None;
             } else {
                 self.draft = Draft::default();
@@ -508,7 +503,10 @@ impl App {
                     }
                 }
             }
-            (m, K::Up | K::Down) => { let up = k.code == K::Up; if m == M::ALT || !self.draft.vertical(up) { self.history(up); } else { self.history = None; } }
+            (m, K::Up | K::Down) => {
+                let up = k.code == K::Up;
+                if m == M::ALT || !self.draft.vertical(up) { self.history(up); } else { self.history = None; }
+            }
             _ => {
                 edit_key(&mut self.draft, k);
                 self.query = None;
@@ -541,10 +539,11 @@ impl App {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if let Some(b) = &mut self.browse { b.scroll(frame, if up { -3 } else { 3 }); }
+                if let Some(b) = &mut self.browse { b.scroll(frame, if up { -3 }
+                else { 3 }); }
                 else if !up || self.input.is_some() { return Ok(false); }
                 else if let Some(pane) = std::env::var_os("TMUX_PANE") {
-                    let r = std::process::Command::new("tmux").args(["copy-mode","-eu","-t"]).arg(pane).output()?;
+                    let r = std::process::Command::new("tmux").args(["copy-mode", "-eu", "-t"]).arg(pane).output()?;
                     ensure!(r.status.success(), "tmux copy-mode: {}", String::from_utf8_lossy(&r.stderr).trim());
                     return Ok(false);
                 } else { self.browse = Some(Browser::default()); }
@@ -564,7 +563,7 @@ impl App {
                     }
                     Some(Hit::Tail(row)) if self.browse.is_some() => {
                         let b = self.browse.as_mut().unwrap();
-                        if let Some(key) = b.click(frame,row) { display.toggle(key); }
+                        if let Some(key) = b.click(frame, row) { display.toggle(key); }
                     }
                     _ => return Ok(false),
                 }
@@ -594,8 +593,13 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
             Some(ShellCmd::Open(cmd)) if s.shell.is_none() => { app.shell = Some(ShellCmd::Waiting(s.request_cwd().await?, cmd)); }
             Some(ShellCmd::Open(cmd) | ShellCmd::Ready(cmd)) => {
                 tty.mouse(false)?;
-                if browser.is_some() { tty.alternate(false)?; app.browse = None; }
-                if let Err(e) = crate::shell::enter(s, &mut tty, (!cmd.text.is_empty()).then_some(cmd.text.as_str()), cmd.target).await { app.view.notice(format!("{e:#}")); }
+                if browser.is_some() {
+                    tty.alternate(false)?;
+                    app.browse = None;
+                }
+                if let Err(e) = crate::shell::enter(s, &mut tty, (!cmd.text.is_empty()).then_some(cmd.text.as_str()), cmd.target).await {
+                    app.view.notice(format!("{e:#}"));
+                }
                 tty.mouse(true)?;
                 (cols, rows) = tty.size()?;
                 redraw = true;
@@ -620,9 +624,7 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
                 let (page, cursor) = b.page(&frame, cols, rows, &tail, cursor);
                 status_row = status.map(|r| r + b.tail_start());
                 tty.write(&active.sync_at(cols, rows, &[], &page, cursor))?;
-            } else {
-                tty.write(&main.sync_projected_at(cols, rows, frame.projection(), &tail, cursor))?;
-            }
+            } else { tty.write(&main.sync_projected_at(cols, rows, frame.projection(), &tail, cursor))?; }
         }
         let queued = if app.query.as_ref().is_some_and(|q| q.enter) { None } else { app.queued.pop_front() };
         let event = if let Some(event) = queued { event } else {
@@ -680,9 +682,9 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
             Event::Paste(text) => {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 if let Some(i) = &mut app.input { i.draft.insert(&text); }
-                else if app.query.as_ref().is_some_and(|q| q.enter) { app.queued.push_back(Event::Paste(text)); }
-                else if let Some(Focus::Search(term)) = app.browse.as_mut().map(|b| &mut b.focus) { term.push_str(&text); }
-                else {
+                else if app.query.as_ref().is_some_and(|q| q.enter) {
+                    app.queued.push_back(Event::Paste(text));
+                } else if let Some(Focus::Search(term)) = app.browse.as_mut().map(|b| &mut b.focus) { term.push_str(&text); } else {
                     if let Some(b) = &mut app.browse { b.focus = Focus::Compose; }
                     app.draft.insert(&text);
                     app.history = None;

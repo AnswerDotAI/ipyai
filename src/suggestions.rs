@@ -21,7 +21,10 @@ fn signature(help: &Value) -> Option<String> {
     }
     out += &label[from..];
     let doc = &sig["documentation"];
-    if let Some(s) = doc.as_str().or_else(|| doc["value"].as_str()).filter(|s| !s.is_empty()) { out.push('\n'); out += s; }
+    if let Some(s) = doc.as_str().or_else(|| doc["value"].as_str()).filter(|s| !s.is_empty()) {
+        out.push('\n');
+        out += s;
+    }
     out += "\x1b[0m";
     Some(out)
 }
@@ -53,14 +56,16 @@ impl Suggestion {
         match self {
             Self::Tip(s) => {
                 let mut rows = teleprint::wrap(s, width);
-                if rows.len() > 7 { rows.truncate(6); rows.push("\x1b[2m…\x1b[0m".into()); }
+                if rows.len() > 7 {
+                    rows.truncate(6);
+                    rows.push("\x1b[2m…\x1b[0m".into());
+                }
                 rows
             }
             Self::Menu { choices, selected, .. } => {
                 let lo = selected.saturating_sub(4).min(choices.len().saturating_sub(8));
-                let mut label = choices.iter().enumerate().skip(lo).take(8).map(|(i, s)| {
-                    format!("\x1b[{}m{s}\x1b[0m", if i == *selected { 7 } else { 2 })
-                }).collect::<Vec<_>>().join("  ");
+                let mut label = choices.iter().enumerate().skip(lo).take(8).map(|(i, s)| format!("\x1b[{}m{s}\x1b[0m", if i == *selected { 7 } else { 2 }))
+                    .collect::<Vec<_>>().join("  ");
                 if choices.len() > 8 { label += &format!("  \x1b[2m({} matches)\x1b[0m", choices.len()); }
                 teleprint::wrap(&label, width)
             }

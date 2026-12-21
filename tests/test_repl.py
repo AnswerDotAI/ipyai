@@ -7,8 +7,7 @@ def emulated_screen(pane):
     return term
 
 def test_interrupt_and_private_stdin(terminal, tmp_path):
-    session, line, screen = terminal
-    pane = session.pane
+    pane, line, screen = terminal
     def check_mode(active):
         term = emulated_screen(pane)
         rows = term.text().splitlines()
@@ -19,7 +18,6 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
                 assert bool(term.style(x, y)['underline']) == (start >= 0 and start <= x < start + len(active)), row
         term.close()
         return [bar.index(label) for label in ('Alt-C code', 'Alt-P prompt', 'Alt-S shell')]
-    screen('»»»')
     cols = check_mode('[Alt-C code]')
     pane.click('Alt-P prompt')
     screen('›››')
@@ -98,9 +96,7 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     assert len(retries) == 1 and ''.join(retries[0]['source']) == '7*9' and retries[0]['metadata']['skipped']
 
 def test_notebook_input_and_outputs(terminal, tmp_path):
-    session, line, screen = terminal
-    pane = session.pane
-    screen('»»»')
+    pane, line, screen = terminal
     pane.send_keys('def area(w, 高):', 'Enter', '    return w*高')
     screen(r'(?m)^··· +return w\*高$')
     capture = pane.screen()
@@ -144,9 +140,7 @@ def test_notebook_input_and_outputs(terminal, tmp_path):
     assert streams(parent).strip() == 'late value' and 'late value' not in streams(release)
 
 def test_notes_and_recalled_drafts(terminal, tmp_path):
-    session, line, screen = terminal
-    pane = session.pane
-    screen('»»»')
+    pane, line, screen = terminal
     line(':not-a-command')
     screen('unknown command')
     pane.send_keys('C-u')

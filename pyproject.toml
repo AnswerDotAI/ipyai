@@ -17,7 +17,7 @@ Source = "https://github.com/answerdotai/ipyai"
 
 Documentation = "https://answerdotai.github.io/ipyai/"
 [project.optional-dependencies]
-test = ["fastws-cli>=0.0.42", "rustygate>=0.1.54", "jupyasyncclient>=0.2.32", "ipymini>=0.1.30", "httpx", "websockets", "fastmux", "pytest", "pyghostty"]
+test = ["fastws-cli>=0.0.49", "rustygate>=0.1.54", "jupyasyncclient>=0.2.32", "ipymini>=0.1.30", "httpx", "websockets", "fastmux", "pytest", "pyghostty"]
 dev = ["ipyai[test]"]
 
 [tool.maturin]

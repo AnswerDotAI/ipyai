@@ -1,12 +1,12 @@
 import re, pytest
 from fastmux.core import new_session
 from pathlib import Path
-from fastws.cargo import build
+from fastws.cargo import CargoProject
 from jupyasyncclient import start_gateway
 
 @pytest.fixture(scope="session")
 def ipyai():
-    artifacts = build(Path(__file__).resolve().parents[1], library=False, binaries=True)
+    artifacts = CargoProject(Path(__file__).resolve().parents[1]).build(library=False, binaries=True)
     return next(a['executable'] for a in artifacts if a['target']['name'] == 'ipyai' and a['executable'])
 
 @pytest.fixture
@@ -35,5 +35,7 @@ def terminal(ipyai, gateway, tmp_path):
     def line(text):
         pane.send(text)
         pane.send_keys('Enter')
-    try: yield session, line, screen
+    try:
+        screen('»»»')
+        yield pane, line, screen
     finally: session.kill()

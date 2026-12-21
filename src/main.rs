@@ -17,17 +17,13 @@ struct Args {
     /// Open this notebook on Rustygate, or create a fresh session notebook if omitted.
     notebook: Option<String>,
     /// Start in prompt mode instead of code mode.
-    #[arg(short, long)]
-    prompt: bool,
+    #[arg(short, long)] prompt: bool,
     /// Select the reasoning or standard model for this session's prompt turns only.
-    #[arg(long, value_name = "BOOL")]
-    thinking: Option<bool>,
+    #[arg(long, value_name = "BOOL")] thinking: Option<bool>,
     /// Rustygate HTTP endpoint.
-    #[arg(long, env = "IPYAI_GATEWAY", default_value = "http://127.0.0.1:8787")]
-    gateway: reqwest::Url,
+    #[arg(long, env = "IPYAI_GATEWAY", default_value = "http://127.0.0.1:8787")] gateway: reqwest::Url,
     /// File containing the bearer token for this gateway.
-    #[arg(long)]
-    token_file: Option<std::path::PathBuf>,
+    #[arg(long)] token_file: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]

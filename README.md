@@ -10,7 +10,7 @@ In the fastws workspace, run `cargo develop` from this directory to install the 
 ipyai demo.ipynb
 ```
 
-The path is relative to the gateway's files root. ipyai opens that notebook or creates it. Opening a running notebook shares its variables with the other clients. On exit ipyai saves through Rustygate and leaves reused kernels running. It stops its own kernel only when idle, with no other connected client or notebook terminal visible to your account. Other users' terminals stay open.
+The path is relative to the gateway's files root. ipyai opens that notebook or creates it. Opening a running notebook shares its variables with the other clients. On exit ipyai saves through Rustygate and leaves reused kernels running. It stops a kernel it started only when the kernel is idle, no other client is connected and no terminal is bound to the notebook.
 
 For a fresh session, run `ipyai` without a path. Rustygate picks an unused filename under `.ipyai/`. The kernel starts in your current directory for a loopback gateway, or the gateway's files root for a remote one.
 

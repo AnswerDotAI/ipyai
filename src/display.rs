@@ -8,7 +8,9 @@ use teleprint::{kitty, plain, wrap};
 pub struct Block { pub key: String, pub cell: Option<String>, pub source: String, pub output: bool, pub text: String, pub foldable: bool }
 #[derive(Default)]
 pub struct Frame { pub blocks: Vec<Block>, pub transmissions: String }
-impl Frame { pub fn projection(&self) -> impl Iterator<Item=(&str, &str, &str)> { self.blocks.iter().map(|b| (b.key.as_str(), b.source.as_str(), b.text.as_str())) } }
+impl Frame {
+    pub fn projection(&self) -> impl Iterator<Item = (&str, &str, &str)> { self.blocks.iter().map(|b| (b.key.as_str(), b.source.as_str(), b.text.as_str())) }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fold { Never, Tall, Tool }
@@ -77,7 +79,9 @@ impl Display {
 
     fn cell(&mut self, c: &Cell, width: u16, tx: &mut String) -> Vec<Part> {
         let (mode, source) = (c.input_mode(), c.input_text());
-        let rows = match mode { "code" => mdhtml2term::highlight(&source, "python", width), "note" => mdhtml2term::render(&source, width), _ => wrap(&source, width) };
+        let rows = match mode {
+            "code" => mdhtml2term::highlight(&source, "python", width), "note" => mdhtml2term::render(&source, width), _ => wrap(&source, width)
+        };
         let mut out = vec![Part::new(c, if mode == "prompt" { "ask" } else { "in" }, source, rows, mode, Fold::Never)];
         if mode == "prompt" {
             let response = c.reply();

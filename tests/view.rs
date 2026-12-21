@@ -1,11 +1,8 @@
-#[path = "../src/browser.rs"]
-#[allow(dead_code)]
-mod browser;
+#[path = "../src/browser.rs"] #[allow(dead_code)] mod browser;
 #[path = "../src/display.rs"]
 #[allow(dead_code)] // The binary also uses this module for the interactive browser.
 mod display;
-#[path = "../src/view.rs"]
-mod view;
+#[path = "../src/view.rs"] mod view;
 
 use serde_json::{Value, json};
 use teleprint::tty::KeyCode as K;
@@ -96,7 +93,7 @@ fn browsing_notebook_outputs_and_tool_results() {
     let mut d = display::Display::default();
     let f = d.render(&v, 70, 20);
     let i = f.blocks.iter().position(|b| b.cell.is_none() && b.source == "Saved a conflict copy").unwrap();
-    assert_eq!((f.blocks[i-1].cell.as_deref(), f.blocks[i+1].cell.as_deref()), (Some("c"), Some("p")));
+    assert_eq!((f.blocks[i - 1].cell.as_deref(), f.blocks[i + 1].cell.as_deref()), (Some("c"), Some("p")));
     assert_eq!(f.blocks.iter().filter(|b| b.cell.as_deref() == Some("c") && b.output && b.source == "[image 4x4px]").count(), 2);
     let text = f.blocks.iter().map(|b| teleprint::plain(&b.text)).collect::<Vec<_>>().join("\n");
     assert!(text.contains("Held-out score") && !text.contains("<Markdown object>"));
