@@ -2,12 +2,12 @@ import httpx, os, select
 from fastmux.core import tmux
 
 def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     (tmp_path/'initial'/'room').mkdir(parents=True)
     terminals = f'{gateway}/api/terminals'
     httpx.post(terminals, json={'name':'other-client', 'path':'keys.ipynb'}).raise_for_status()
     line("import os; os.chdir('initial'); print('kernel starts in', os.path.basename(os.getcwd()))")
-    screen(r'(?m)\bkernel starts in initial$')
+    idle(r'(?m)\bkernel starts in initial$')
     ready, release = tmp_path/'shell-ready', tmp_path/'shell-release'
     for path in (ready, release): os.mkfifo(path)
     startup = f"printf x > '{ready}'; read -r ipyai_startup_release < '{release}'"
@@ -21,30 +21,30 @@ def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
         screen(r'Alt-S shell\s*\n»»»\s*\Z')
         line(':shell')
         resume.write(b'\n')
-        screen(r'(?m)\bshell starts in initial$')
+        idle(r'(?m)\bshell starts in initial$')
     line("!cd room; export IPYAI_CHECK=42; printf '%s%s\\n' ex ported")
-    screen(r'(?m)\bexported$')
+    idle(r'(?m)\bexported$')
     line('!echo "$IPYAI_CHECK in ${PWD##*/}"')
-    screen(r'(?m)\b42 in room$')
+    idle(r'(?m)\b42 in room$')
     pane.send_keys('M-s')
     line('hits=$((hits + 1)); echo history:$hits')
-    screen(r'(?m)\bhistory:1$')
+    idle(r'(?m)\bhistory:1$')
     line('!!')
-    screen(r'(?m)\bhistory:2$')
+    idle(r'(?m)\bhistory:2$')
     line('echo broken )')
-    screen(r'(?i)syntax error|parse error')
+    idle(r'(?i)syntax error|parse error')
     pane.send_keys('for i in 3 4; do', 'M-Enter', '  echo multiline:$i', 'M-Enter', 'done', 'Enter')
-    screen(r'(?m)\bmultiline:4$')
+    idle(r'(?m)\bmultiline:4$')
     pane.send_keys('M-c')
     line("import os; print('kernel in', os.path.basename(os.getcwd()))")
-    screen(r'(?m)\bkernel in room$')
+    idle(r'(?m)\bkernel in room$')
 
     line(r"""!sh -c 'printf "%s%s\n" before stop; kill -STOP $$; printf "%s%s\n" after resume'""")
-    screen(r'(?i)\b(stopped|suspended)\b')
+    idle(r'(?i)\b(stopped|suspended)\b')
     line(r"!jobs; printf '%s%s\n' table end")
-    screen(r'(?m)\btableend$')
+    idle(r'(?m)\btableend$')
     line('!fg')
-    screen(r'(?m)\bafterresume$')
+    idle(r'(?m)\bafterresume$')
     line(':shell')
     screen(r'(?m)^\$\$\$ *\Z')
     pane.send(r'printf "direct-%s\n" "$IPYAI_')
@@ -58,7 +58,7 @@ def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
     screen(r'(?m)^»»» *\Z')
     tmux(pane.window_id).resize(width=47, height=13)
     line('!stty size')
-    screen(r'(?m)\b13 47$')
+    idle(r'(?m)\b13 47$')
     kernel, = httpx.get(f'{gateway}/api/kernels').json()
     api = f"{gateway}/api/kernels/{kernel['id']}/cells"
     def cells(): return httpx.get(api).raise_for_status().json()['cells']
@@ -67,7 +67,7 @@ def test_persistent_shell_lifecycle(terminal, gateway, tmp_path):
     line(':note Discard on retry')
     screen(r'Discard on retry')
     line('123 + 123')
-    screen(r'(?m)\b246$')
+    idle(r'(?m)\b246$')
     pane.send_keys('C-t', '/', 'stty size', 'Enter', 'E')
     screen(r'(?m)^\$\$\$ stty size\s*\Z')
     pane.send_keys('C-u')

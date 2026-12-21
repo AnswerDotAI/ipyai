@@ -32,10 +32,13 @@ def terminal(ipyai, gateway, tmp_path):
         view = pane.poll(wait_ms=5000, until=pattern, screen=True).text
         assert re.search(pattern, view), view
         return view
+    def idle(pattern):
+        screen(pattern)
+        return screen(r'(?m)^ +\[?Alt-C code\b')
     def line(text):
         pane.send(text)
         pane.send_keys('Enter')
     try:
         screen('»»»')
-        yield pane, line, screen
+        yield pane, line, screen, idle
     finally: session.kill()

@@ -7,7 +7,7 @@ def emulated_screen(pane):
     return term
 
 def test_interrupt_and_private_stdin(terminal, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     def check_mode(active):
         term = emulated_screen(pane)
         rows = term.text().splitlines()
@@ -26,7 +26,7 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     screen(r'\$\$\$')
     assert check_mode('[Alt-S shell]') == cols
     line(';6 * 7')
-    screen(r'(?m)\b42$')
+    idle(r'(?m)\b42$')
     pane.send_keys('M-c')
     screen('»»»')
 
@@ -45,27 +45,27 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     pane.send('never-display-me')
     assert 'never-display-me' not in screen('•{16}')
     pane.send_keys('C-u', 'C-y', 'Enter')
-    screen('»»»')
+    idle('»»»')
     pane.send_keys('C-y')  # The password field's cut buffer isn't the notebook composer's.
     line('len(answer)')
-    screen(r'(?m)\b16$')
+    idle(r'(?m)\b16$')
 
     pane.send_keys('M-Up')
     screen(r'»»» len\(answer\)')
     pane.send_keys('C-u', 'C-t', '7', '*', '8')
     assert 'len(answer)' in screen(r'(?s)Esc to browse.*»»» 7\*8')
     pane.send_keys('Escape', 'i', 'Enter')
-    screen(r'(?m)\b56$')
+    idle(r'(?m)\b56$')
     pane.send_keys('M-r')
     screen(r'»»» 7\*8')
     pane.send_keys('C-u')
     line('7*9')
-    screen(r'(?m)\b63$')
+    idle(r'(?m)\b63$')
     pane.send_keys('C-t', 'h', 'C-t')
 
     line('print(*range(1000,1020), sep=chr(10))')
     folded = r'1000.*\+[0-9]+ lines'
-    screen(folded)
+    idle(folded)
     first_row = re.compile(r'^«\d«(?= 1000)', re.M)
     pane.click(first_row)
     screen(r'(?m)\b1019$')
@@ -86,7 +86,7 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     line('import time; print("starting"); time.sleep(30)')
     screen(r'(?m)\bstarting$')
     pane.send_keys('C-c')
-    screen('KeyboardInterrupt')
+    idle('KeyboardInterrupt')
     pane.send_keys('C-d')
     assert pane.wait(5000) == 0
     saved = (tmp_path/'keys.ipynb').read_text()
@@ -96,7 +96,7 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     assert len(retries) == 1 and ''.join(retries[0]['source']) == '7*9' and retries[0]['metadata']['skipped']
 
 def test_notebook_input_and_outputs(terminal, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     pane.send_keys('def area(w, 高):', 'Enter', '    return w*高')
     screen(r'(?m)^··· +return w\*高$')
     capture = pane.screen()
@@ -107,9 +107,9 @@ def test_notebook_input_and_outputs(terminal, tmp_path):
     assert term.style(row.index('return'), capture.cy)['fg'] != term.style(row.index('w*高'), capture.cy)['fg']
     term.close()
     pane.send_keys('Enter', 'Enter')
-    screen(r'(?ms)return w\*高.*^»»» *$')
+    idle(r'(?ms)return w\*高.*^»»» *$')
     line('area(8, 9)')
-    screen(r'(?m)\b72$')
+    idle(r'(?m)\b72$')
 
     pane.send('import o')
     pane.send_keys('Tab')
@@ -130,9 +130,9 @@ def test_notebook_input_and_outputs(terminal, tmp_path):
 
     worker = "Thread(target=lambda: (go.wait(), clear_output(wait=True), print('late'+' value')))"
     line(f"from IPython.display import clear_output; from threading import Event, Thread; go = Event(); {worker}.start(); print('armed')")
-    screen(r'(?m)\barmed$')
+    idle(r'(?m)\barmed$')
     line('go.set()')
-    screen(r'(?m)\blate value$')
+    idle(r'(?m)\blate value$')
     pane.send_keys('C-d')
     assert pane.wait(5000) == 0
     *_, parent, release = json.loads((tmp_path/'keys.ipynb').read_text())['cells']
@@ -140,12 +140,12 @@ def test_notebook_input_and_outputs(terminal, tmp_path):
     assert streams(parent).strip() == 'late value' and 'late value' not in streams(release)
 
 def test_notes_and_recalled_drafts(terminal, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     line(':not-a-command')
     screen('unknown command')
     pane.send_keys('C-u')
     line('value = 42')
-    assert 'unknown command' in screen(r'(?ms)value = 42.*^»»» *$')
+    assert 'unknown command' in idle(r'(?ms)value = 42.*^»»» *$')
     line(':note')
     pane.send_keys('Escape', '[200~', 'Why this value?', 'C-m', 'C-j', '!first draft', 'Escape', '[201~')
     screen(r'(?m)^··· !first draft$')
@@ -163,14 +163,14 @@ def test_notes_and_recalled_drafts(terminal, tmp_path):
     pane.send_keys('C-a', 'M-f', 'C-k')
     pane.send(' + 1')
     pane.send_keys('C-e', 'Enter')
-    screen(r'(?m)\b43$')
+    idle(r'(?m)\b43$')
     pane.send('stash')
     pane.send_keys('M-Up')
     screen(r'»»» value \+ 1')
     pane.send_keys('C-w')
     pane.send('2')
     pane.send_keys('M-Down', 'Enter')
-    screen(r'(?m)\b44$')
+    idle(r'(?m)\b44$')
     pane.send_keys('C-d')
     assert pane.wait(5000) == 0
     a, note, literal, b, c = json.loads((tmp_path/'keys.ipynb').read_text())['cells']

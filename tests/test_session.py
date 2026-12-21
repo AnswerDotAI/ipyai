@@ -33,7 +33,7 @@ def test_rustygate_dialog_session(ipyai, gateway, tmp_path):
 
 
 def test_reconnect_preserves_running_cell_and_peer(terminal, gateway, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     gate = tmp_path/'release'
     os.mkfifo(gate)
     with httpx.Client(base_url=gateway) as http:
@@ -47,9 +47,9 @@ def test_reconnect_preserves_running_cell_and_peer(terminal, gateway, tmp_path):
             # Attaching with the same session ID closes only ipyai's socket, not its kernel or the observer.
             with connect(channels+msg['parent_header']['session']): screen('Reconnected')
             signal.write(b'!!')  # A replay can finish too; only the counter distinguishes it.
-            screen(r"(?ms)b'!'$.*?^ +\[Alt-C code\]")
+            idle(r"(?m)b'!'$")
             line("f'execution count: {runs}'")
-            screen(r"(?m)execution count: \d+'$")
+            idle(r"(?m)execution count: \d+'$")
             pane.send_keys('C-d')
             assert pane.wait(5000) == 0
             assert http.get(endpoint).raise_for_status().json()['connections'] == 1

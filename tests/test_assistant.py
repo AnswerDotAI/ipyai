@@ -43,15 +43,15 @@ def model_url(model_gate):
         finally: server.shutdown()
 
 def test_conversation_context_and_live_view(terminal, gateway, tmp_path):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     pane.send_keys('abs()', 'Left', 'M-.')
     screen(r'(?m)^»»» abs\(-81\)\s*\Z')
     pane.send_keys('Right', 'Enter')
-    screen(r'(?m)\b81$')
+    idle(r'(?m)\b81$')
     pane.send('abs(-')
     screen(r'(?m)^»»» abs\(-81\)\s*\Z')
     pane.send_keys('End', '*2', 'Enter')
-    screen(r'(?m)\b162$')
+    idle(r'(?m)\b162$')
     fence = '\n'.join(f'line{i} = {i}' for i in range(14))
     tool = json.dumps(dict(id='t1', name='exec', args={'code':'6 * 7'}, result='42'))
     reply = f'# Example\n\n```python\n{fence}\n```\n\n```json {{.tool}}\n{tool}\n```\n\n```python\na = 1\n```\n\n```python\nb = 2\n```'
@@ -88,14 +88,14 @@ def test_conversation_context_and_live_view(terminal, gateway, tmp_path):
     assert cell['metadata']['skipped'] and ''.join(cell['outputs'][0]['data']['text/markdown']) == 'Corrected reply.'
 
 def test_typed_prompt_streams_through_tool_and_resize(terminal, tmp_path, model_gate):
-    pane, line, screen = terminal
+    pane, line, screen, idle = terminal
     line('  .Multiply six by my number.')
     screen(r'(?m)^Multiplier\? *$')
     assert 'step-15' in pane.capture().text
     tmux(pane.window_id).resize(width=36, height=10)
     screen(r'(?m)step-15 verifying native *$')
     line('7')
-    screen(r'(?s)The answer is 42\..*Alt-C code')
+    idle(r'The answer is 42\.')
     tmux(pane.window_id).resize(width=80, height=14)
     screen(r'ctx .* \(15%\)')
     arrived, release = model_gate
