@@ -24,7 +24,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tmux ed
       - run: cargo test --release
       - run: uv pip install --system --config-settings-package ipyai:metadata-only=1 -e '.[test]'
-      - run: cargo develop
       - run: pytest -q
 
   wheels:
