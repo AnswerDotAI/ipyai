@@ -130,7 +130,7 @@ def test_notebook_input_and_outputs(terminal, tmp_path):
 
     worker = "Thread(target=lambda: (go.wait(), clear_output(wait=True), print('late'+' value')))"
     line(f"from IPython.display import clear_output; from threading import Event, Thread; go = Event(); {worker}.start(); print('armed')")
-    idle(r'(?m)\barmed$')
+    idle(r'(?m)^««« armed$')
     line('go.set()')
     idle(r'(?m)\blate value$')
     pane.send_keys('C-d')
