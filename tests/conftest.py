@@ -1,12 +1,12 @@
 import re, pytest
 from fastmux.core import new_session
 from pathlib import Path
-from fastws.cargo import CargoProject
+from fastws import Project
 from jupyasyncclient import start_gateway
 
 @pytest.fixture(scope="session")
 def ipyai():
-    artifacts = CargoProject(Path(__file__).resolve().parents[1]).build(library=False, binaries=True)
+    artifacts = Project(Path(__file__).resolve().parents[1]).build(library=False, binaries=True)
     return next(a['executable'] for a in artifacts if a['target']['name'] == 'ipyai' and a['executable'])
 
 @pytest.fixture
