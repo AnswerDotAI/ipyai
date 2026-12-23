@@ -159,6 +159,8 @@ def test_notes_and_recalled_drafts(terminal, tmp_path):
     screen(r'(?s)two.*lines.*Alt-C code.*\n»»»\s*$')
     pane.send_keys('M-r')
     screen(r'(?m)^»»» value = 42\s*\Z')
+    pane.send_keys('C-u', 'M-r')  # Recall while retrying must not submit or truncate the notebook.
+    screen(r'(?m)^»»» value = 42\s*\Z')
     pane.send_keys('Escape', wait_ms=1000, until=r'(?m)Alt-S shell\s*\n»»» value = 42\s*\Z')
     pane.send_keys('C-a', 'M-f', 'C-k')
     pane.send(' + 1')

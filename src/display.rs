@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use teleprint::{kitty, plain, wrap};
 
-pub struct Block { pub key: String, pub cell: Option<String>, pub source: String, pub output: bool, pub text: String, pub foldable: bool }
+pub struct Block { pub key: String, pub cell: Option<String>, pub source: String, pub output: bool, pub text: String, pub folded: Option<bool> }
 #[derive(Default)]
 pub struct Frame { pub blocks: Vec<Block>, pub transmissions: String }
 impl Frame {
@@ -32,24 +32,22 @@ impl Part {
 struct Picture { img: kitty::Image, id: u32, width: u16, grid: String }
 
 pub struct Display {
-    cache: HashMap<(usize, u16), Vec<Part>>, toggles: HashMap<String, bool>, folds: HashMap<String, bool>, numbered: Vec<String>,
-    pictures: HashMap<String, Option<Picture>>, kitty: bool, tmux: bool
+    cache: HashMap<(usize, u16), Vec<Part>>, toggles: HashMap<String, bool>, pictures: HashMap<String, Option<Picture>>, kitty: bool, tmux: bool
 }
 impl Default for Display {
     fn default() -> Self {
-        Self { cache: HashMap::new(), toggles: HashMap::new(), folds: HashMap::new(), numbered: vec![], pictures: HashMap::new(), kitty: kitty::supported(),
-            tmux: std::env::var_os("TMUX").is_some() }
+        Self { cache: HashMap::new(), toggles: HashMap::new(), pictures: HashMap::new(), kitty: kitty::supported(), tmux: std::env::var_os("TMUX").is_some() }
     }
 }
 impl Display {
-    pub fn toggle(&mut self, key: &str) -> bool {
-        let Some(v) = self.folds.get_mut(key) else { return false; };
-        *v = !*v;
-        self.toggles.insert(key.into(), *v);
+    pub fn toggle(&mut self, block: &Block) -> bool {
+        let Some(folded) = block.folded else { return false; };
+        self.toggles.insert(block.key.clone(), !folded);
         true
     }
-    pub fn toggle_digit(&mut self, digit: u8) -> bool { self.numbered.get(usize::from(digit)).cloned().is_some_and(|key| self.toggle(&key)) }
-    pub fn expand(&mut self, key: &str) -> bool { self.folds.get(key) == Some(&true) && self.toggle(key) }
+    pub fn toggle_digit(&mut self, frame: &Frame, digit: usize) -> bool {
+        frame.blocks.iter().rev().filter(|b| b.folded.is_some()).nth(digit).is_some_and(|b| self.toggle(b))
+    }
 
     // Kitty stores image definitions separately on the primary and alternate screen.
     pub fn invalidate_images(&mut self) {
@@ -178,16 +176,11 @@ impl Display {
             let pieces = old.remove(&key).unwrap_or_else(|| self.cell(c, width, &mut frame.transmissions));
             self.cache.insert(key, pieces);
         }
-        let parts: Vec<_> = view.cells.iter().flat_map(|c| &self.cache[&(c.revision, width)]).collect();
-        self.folds = parts.iter().filter(|p| p.rows.len() > 1).map(|p| {
-            let folded = self.toggles.get(&p.key).copied().unwrap_or(p.fold == Fold::Tool || p.fold == Fold::Tall && p.rows.len() > threshold);
-            (p.key.clone(), folded)
-        }).collect();
-        self.numbered = parts.iter().rev().filter(|p| self.folds.contains_key(&p.key)).take(10).map(|p| p.key.clone()).collect();
-        for p in parts {
+        let mut digits = '0'..='9';
+        for p in view.cells.iter().flat_map(|c| &self.cache[&(c.revision, width)]).rev() {
             let n = p.rows.len();
-            let selected = self.folds.get(&p.key);
-            let mut rows = if selected == Some(&true) {
+            let folded = (n > 1).then(|| self.toggles.get(&p.key).copied().unwrap_or(p.fold == Fold::Tool || p.fold == Fold::Tall && n > threshold));
+            let mut rows = if folded == Some(true) {
                 let mut notice = format!(" … (+{} lines)", n - 1);
                 if notice.chars().count() >= usize::from(width) { notice = "…".into(); }
                 let avail = width.saturating_sub(notice.chars().count() as u16);
@@ -195,20 +188,21 @@ impl Display {
                 vec![format!("{first}\x1b[2m{notice}\x1b[0m")]
             } else { p.rows.clone() };
             if rows.is_empty() { rows.push(String::new()); }
-            let digit = self.numbered.iter().position(|k| k == &p.key).map(|n| char::from(b'0' + n as u8)).unwrap_or(p.glyph);
+            let digit = folded.and_then(|_| digits.next()).unwrap_or(p.glyph);
             for (i, row) in rows.iter_mut().enumerate() {
                 let content = if p.dim { format!("\x1b[2m{}\x1b[0m", row.replace("\x1b[0m", "\x1b[0;2m")) } else { std::mem::take(row) };
                 *row = if cols <= 4 { content }
                 else if i == 0 { format!("\x1b[{}m{}{digit}{} \x1b[0m{content}", p.color, p.glyph, p.glyph) }
                 else { format!("\x1b[2m··· \x1b[0m{content}") };
             }
-            frame.blocks.push(Block { key: p.key.clone(), cell: Some(p.cell.clone()), source: p.source.clone(), output: p.output, text: rows.join("\n"),
-                foldable: selected.is_some() });
+            frame.blocks.push(Block { key: p.key.clone(), cell: Some(p.cell.clone()), source: p.source.clone(), output: p.output, text: rows.join("\n"), folded
+            });
         }
+        frame.blocks.reverse();
         for (i, (anchor, message)) in view.notices.iter().enumerate().rev() {
             let after = anchor.as_ref().and_then(|id| frame.blocks.iter().rposition(|b| b.cell.as_ref() == Some(id))).map_or(0, |n| n + 1);
             let text = wrap(&format!("\x1b[33m{message}\x1b[0m"), cols).join("\n");
-            frame.blocks.insert(after, Block { key: format!("notice:{i}"), cell: None, source: message.clone(), output: false, text, foldable: false });
+            frame.blocks.insert(after, Block { key: format!("notice:{i}"), cell: None, source: message.clone(), output: false, text, folded: None });
         }
         frame
     }

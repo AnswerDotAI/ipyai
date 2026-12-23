@@ -8,7 +8,7 @@ use teleprint::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::{browser::{Action, Browser, Focus}, display::{Display, Frame}, editor::Draft, gateway::Session, suggestions::Suggestion, view::{Cell, View}};
+use crate::{browser::{Action, Browser, Edit, Focus}, display::{Display, Frame}, editor::Draft, gateway::Session, suggestions::Suggestion, view::{Cell, View}};
 
 const HELP: &str = "Alt-C code  Alt-P prompt  Alt-S shell  .prompt  ;code  !shell  Ctrl-T transcript  Ctrl-C interrupt\n:note TEXT   :run / :skip / :delete / :edit / :retry ID   :quit";
 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -16,8 +16,7 @@ const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧
 struct Input { header: Value, prompt: String, password: bool, draft: Draft }
 struct Query { id: String, source: String, pos: usize, enter: bool }
 type Fim = Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>>;
-#[derive(PartialEq)]
-enum Edit { Source, Reply, Retry }
+struct ModeBar { row: usize, hits: Vec<(std::ops::Range<usize>, &'static str)> }
 struct Command { text: String, target: Option<String> }
 enum ShellCmd { Open(Command), Waiting(String, Command), Ready(Command) }
 
@@ -102,6 +101,19 @@ impl App {
         Ok(())
     }
 
+    fn begin_edit(&mut self, id: &str, edit: Edit) -> Result<()> {
+        let runnable = |c: &Cell| matches!(c.input_mode(), "code" | "prompt" | "shell");
+        let cell = if edit == Edit::Retry && id.is_empty() { self.view.cells.iter().rev().find(|c| runnable(c)).context("no runnable input to recall")? }
+        else { self.resolve(id)? };
+        ensure!(edit != Edit::Retry || runnable(cell), "only code, prompts and shell commands can be retried");
+        let edit = if edit == Edit::Reply && cell.kind() != "prompt" { Edit::Source } else { edit };
+        let (id, mode) = (cell.id().to_owned(), cell.input_mode());
+        self.draft.set(if edit == Edit::Reply { cell.reply() } else { cell.input_text() });
+        self.mode = mode;
+        self.edit = Some((id, edit));
+        if let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
+        Ok(())
+    }
     async fn submit(&mut self, s: &mut Session, line: &str) -> Result<bool> {
         if self.edit.is_none() && line.starts_with(':') {
             let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -113,28 +125,14 @@ impl App {
                     let kind = match first { ":code" => "code", ":prompt" => "prompt", _ => "note" };
                     if rest.trim().is_empty() { self.set_mode(kind); } else { self.input(s, kind, rest, None).await?; }
                 }
-                ":run" | ":skip" | ":delete" | ":edit" | ":retry" => {
-                    let rest = rest.trim();
-                    let cell = if first == ":retry" && rest.is_empty() {
-                        self.view.cells.iter().rev().find(|c| matches!(c.input_mode(), "code" | "prompt" | "shell")).context("no runnable input to recall")?
-                    } else { self.resolve(rest)? };
-                    let id = cell.id().to_owned();
-                    match first {
-                        ":run" => {
-                            ensure!(matches!(cell.input_mode(), "code" | "prompt"), "only code or prompts can be run by ID");
-                            self.busy = Some(Run::start(s, id, (cell.kind() == "prompt").then(|| cell.input_text())).await?);
-                        }
-                        ":skip" => s.toggle_skip(&id).await?,
-                        ":delete" => s.delete(&id).await?,
-                        _ => {
-                            let rerun = first == ":retry";
-                            ensure!(!rerun || matches!(cell.input_mode(), "code" | "prompt" | "shell"), "only code, prompts and shell commands can be retried");
-                            let (source, kind) = (cell.input_text(), cell.input_mode());
-                            self.draft.set(source);
-                            self.mode = kind;
-                            self.edit = Some((id, if rerun { Edit::Retry } else { Edit::Source }));
-                        }
-                    }
+                ":retry" => self.begin_edit(rest.trim(), Edit::Retry)?,
+                ":edit" => self.begin_edit(rest.trim(), Edit::Source)?,
+                ":skip" => s.toggle_skip(self.resolve(rest.trim())?.id()).await?,
+                ":delete" => s.delete(self.resolve(rest.trim())?.id()).await?,
+                ":run" => {
+                    let cell = self.resolve(rest.trim())?;
+                    ensure!(matches!(cell.input_mode(), "code" | "prompt"), "only code or prompts can be run by ID");
+                    self.busy = Some(Run::start(s, cell.id().into(), (cell.kind() == "prompt").then(|| cell.input_text())).await?);
                 }
                 _ => bail!("unknown command {first}; :help lists commands"),
             }
@@ -182,7 +180,7 @@ impl App {
             .find_map(|c| c.input_text().strip_prefix(&self.draft.text)?.lines().next().filter(|s| !s.is_empty()).map(str::to_owned))
     }
 
-    fn mode_bar(&self) -> (String, Vec<(std::ops::Range<usize>, &'static str)>) {
+    fn mode_bar(&self, row: usize) -> (String, ModeBar) {
         let spin = if self.busy.is_some() { SPINNER[self.spin] } else { ' ' };
         let mut bar = format!("\x1b[33m{spin} \x1b[0;2m");
         let mut col = 2;
@@ -197,12 +195,10 @@ impl App {
         if self.busy.is_none() && let Some(ctx) = &self.context { bar += ctx; }
         bar.truncate(bar.trim_end().len());
         bar += "\x1b[0m";
-        (bar, hits)
+        (bar, ModeBar { row, hits })
     }
 
-    fn mode_at_col(&self, col: usize) -> Option<&'static str> { self.mode_bar().1.into_iter().find(|(range, _)| range.contains(&col)).map(|(_, mode)| mode) }
-
-    fn tail(&self, width: u16) -> (String, Option<usize>, Option<usize>) {
+    fn tail(&self, width: u16) -> (String, Option<usize>, Option<ModeBar>) {
         if let Some(i) = &self.input {
             let pos = i.prompt.len() + if i.password { i.draft.cursor() * '•'.len_utf8() } else { i.draft.pos };
             let answer = if i.password { "•".repeat(i.draft.text.chars().count()) } else { i.draft.text.clone() };
@@ -217,8 +213,8 @@ impl App {
         else if self.mode == "note" { Some("[note]".into()) }
         else { None };
         if let Some(s) = hint { rows.extend(teleprint::wrap(&format!("\x1b[33m{s}\x1b[0m"), width)); }
-        let status = rows.len();
-        rows.push(teleprint::wrap(&self.mode_bar().0, width).into_iter().next().unwrap_or_default());
+        let (bar, status) = self.mode_bar(rows.len());
+        rows.push(teleprint::wrap(&bar, width).into_iter().next().unwrap_or_default());
         let mut tail = rows.join("\n");
         let (glyph, color) = crate::display::input_mark(self.mode);
         tail += &format!("\n\x1b[{color}m{glyph}{glyph}{glyph} \x1b[0m");
@@ -424,38 +420,21 @@ impl App {
             let action = b.key(frame, k);
             let to_composer = matches!(action, Action::Type);
             match action {
-                Action::Stay => (),
-                Action::Leave => self.browse = None,
-                Action::Type => b.focus = Focus::Compose,
-                Action::Fold(key) => { display.toggle(&key); }
-                Action::Expand(key) => { display.expand(&key); }
-                Action::Skip(id) => s.toggle_skip(&id).await?,
-                Action::Retry(id) if self.busy.is_none() => {
-                    self.submit(s, &format!(":retry {id}")).await?;
-                    self.browse.as_mut().unwrap().focus = Focus::Compose;
-                }
-                Action::Edit(id, output) if self.busy.is_none() => {
-                    if let Some(c) = self.view.get(&id) {
-                        self.mode = c.input_mode();
-                        let reply = c.kind() == "prompt" && output;
-                        self.draft.set(if reply { c.reply() } else { c.input_text() });
-                        self.edit = Some((id, if reply { Edit::Reply } else { Edit::Source }));
-                        b.focus = Focus::Compose;
-                    }
-                }
-                Action::Copy(source) => tty.write(&format!("\x1b]52;c;{}\x07", STANDARD.encode(source)))?,
-                _ => (),
+                Action::Stay => (), Action::Leave => self.browse = None, Action::Type => b.focus = Focus::Compose,
+                Action::Toggle(i) => { display.toggle(&frame.blocks[i]); } Action::Skip(id) => s.toggle_skip(&id).await?,
+                Action::Edit(id, edit) if self.busy.is_none() => self.begin_edit(&id, edit)?,
+                Action::Copy(source) => tty.write(&format!("\x1b]52;c;{}\x07", STANDARD.encode(source)))?, _ => ()
             }
             if !to_composer { return Ok(false); }
         }
         match (k.modifiers, k.code) {
             (M::CONTROL, K::Char('d')) if self.draft.text.is_empty() => return Ok(true),
-            (M::CONTROL, K::Char('o')) => { display.toggle_digit(0); }
-            (M::ALT, K::Char(c)) if c.is_ascii_digit() => { display.toggle_digit(c as u8 - b'0'); }
+            (M::CONTROL, K::Char('o')) => { display.toggle_digit(frame, 0); }
+            (M::ALT, K::Char(c)) if c.is_ascii_digit() => { display.toggle_digit(frame, (c as u8 - b'0') as usize); }
             (M::ALT, K::Char('p')) => self.set_mode("prompt"),
             (M::ALT, K::Char('c')) => self.set_mode("code"),
             (M::ALT, K::Char('s')) => self.set_mode("shell"),
-            (M::ALT, K::Char('r')) if self.busy.is_none() => { self.submit(s, ":retry").await?; }
+            (M::ALT, K::Char('r')) if self.busy.is_none() => self.begin_edit("", Edit::Retry)?,
             (_, K::F(2)) if self.busy.is_none() && self.shell.is_none() => {
                 self.browse = None;
                 edit_external(tty, &mut self.draft, self.mode)?;
@@ -535,7 +514,7 @@ fn edit_external(tty: &mut Tty, draft: &mut Draft, mode: &str) -> Result<()> {
 }
 
 impl App {
-    fn mouse(&mut self, m: MouseEvent, screen: &Transcript, display: &mut Display, frame: &Frame, status: Option<usize>, width: u16) -> Result<bool> {
+    fn mouse(&mut self, m: MouseEvent, screen: &Transcript, display: &mut Display, frame: &Frame, status: Option<&ModeBar>, width: u16) -> Result<bool> {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
@@ -550,10 +529,12 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if self.input.is_none() && !self.query.as_ref().is_some_and(|q| q.enter) => {
                 let (_, y) = cursor_position()?;
-                match screen.hit(m.row as isize - y as isize) {
-                    Some(Hit::Block(key)) if width > 4 && m.column < 3 => { return Ok(display.toggle(key)); }
-                    Some(Hit::Tail(row)) if Some(row) == status => {
-                        if let Some(mode) = self.mode_at_col(m.column.into()) {
+                match (screen.hit(m.row as isize - y as isize), status) {
+                    (Some(Hit::Block(key)), _) if width > 4 && m.column < 3 => {
+                        return Ok(frame.blocks.iter().find(|b| b.key == key).is_some_and(|b| display.toggle(b)));
+                    }
+                    (Some(Hit::Tail(row)), Some(bar)) if row == bar.row => {
+                        if let Some((_, mode)) = bar.hits.iter().find(|(range, _)| range.contains(&m.column.into())) {
                             self.set_mode(mode);
                             self.query = None;
                             self.suggestion = Suggestion::None;
@@ -561,9 +542,9 @@ impl App {
                             if let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
                         }
                     }
-                    Some(Hit::Tail(row)) if self.browse.is_some() => {
+                    (Some(Hit::Tail(row)), _) if self.browse.is_some() => {
                         let b = self.browse.as_mut().unwrap();
-                        if let Some(key) = b.click(frame, row) { display.toggle(key); }
+                        if let Some(block) = b.click(frame, row) { display.toggle(block); }
                     }
                     _ => return Ok(false),
                 }
@@ -582,7 +563,7 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
     let mut frame = Frame::default();
     let mut main = Transcript::new(cols, rows);
     let mut browser = None;
-    let mut status_row = None;
+    let mut mode_bar = None;
     let mut redraw = true;
     let mut ticked = false;
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
@@ -618,11 +599,11 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
         if redraw || ticked {
             ticked = false;
             let (tail, cursor, status) = app.tail(cols);
-            status_row = status;
+            mode_bar = status;
             if let Some(b) = &mut app.browse {
                 let active = browser.as_mut().unwrap();
                 let (page, cursor) = b.page(&frame, cols, rows, &tail, cursor);
-                status_row = status.map(|r| r + b.tail_start());
+                if let Some(bar) = &mut mode_bar { bar.row += b.tail_start(); }
                 tty.write(&active.sync_at(cols, rows, &[], &page, cursor))?;
             } else { tty.write(&main.sync_projected_at(cols, rows, frame.projection(), &tail, cursor))?; }
         }
@@ -676,7 +657,7 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
             Event::Key(k) => match app.key(s, &mut tty, &mut display, &frame, k).await {
                 Ok(true) => break, Ok(false) => (), Err(e) => app.view.notice(format!("{e:#}"))
             },
-            Event::Mouse(m) => match app.mouse(m, browser.as_ref().unwrap_or(&main), &mut display, &frame, status_row, cols) {
+            Event::Mouse(m) => match app.mouse(m, browser.as_ref().unwrap_or(&main), &mut display, &frame, mode_bar.as_ref(), cols) {
                 Ok(dirty) => redraw = dirty, Err(e) => app.view.notice(format!("{e:#}"))
             },
             Event::Paste(text) => {
