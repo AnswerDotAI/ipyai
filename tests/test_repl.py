@@ -82,6 +82,9 @@ def test_interrupt_and_private_stdin(terminal, tmp_path):
     screen(r'(?m)^«\d« 1000$')
     pane.click(first_row)
     assert '1019' not in screen(folded)
+    pane.send_keys('C-o')
+    screen(r'(?ms)^«\d« 1000$.*e edit')  # Folding with a key leaves the browser focused.
+    pane.send_keys('C-o')
     pane.send_keys('C-t')
     line('import time; print("starting"); time.sleep(30)')
     screen(r'(?m)\bstarting$')

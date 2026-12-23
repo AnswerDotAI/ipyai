@@ -166,6 +166,12 @@ impl Display {
         out
     }
 
+    /// The plain text of each of `c`'s outputs, for output that isn't a terminal.
+    pub fn output_text(&mut self, c: &Cell) -> String {
+        let parts = self.cell(c, 80, &mut String::new());
+        parts.into_iter().filter(|p| p.output).map(|p| p.source).collect::<Vec<_>>().join("\n")
+    }
+
     pub fn render(&mut self, view: &View, cols: u16, rows: u16) -> Frame {
         let mut frame = Frame::default();
         let width = if cols > 4 { cols - 4 } else { cols.max(1) };
