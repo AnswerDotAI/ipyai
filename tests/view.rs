@@ -64,7 +64,12 @@ fn one_shared_transcript() {
     assert_eq!(v.dirty_code(&chunk), Some("c"));
     assert!(!v.apply(&chunk) && !v.code_outputs(vec![snapshot.clone()]));
     let c = v.get("c").unwrap();
-    assert_eq!((c.source(), c.output_text(), c.revision), ("x".into(), "xyz".into(), rev));
+    assert_eq!((c.source(), display::Display::default().output_text(c), c.revision), ("x".into(), "xyz".into(), rev));
+
+    let outputs = json!([{"output_type":"stream","name":"stdout","text":"a"}, {"output_type":"stream","name":"stdout","text":"b\n"},
+        {"output_type":"execute_result","data":{"text/plain":"7"}}, {"output_type":"error","ename":"E","evalue":"no"}]);
+    let run = View::new(&[json!({"id":"r", "cell_type":"code", "source":"f()", "metadata":{}, "outputs":outputs})]);
+    assert_eq!(display::Display::default().output_text(&run.cells[0]), "ab\n7\nE: no");
 
     v.apply(&ops(None, vec![json!({"op":"delete","id":"c"})]));
     let deleted = snapshot.clone();
@@ -95,6 +100,7 @@ fn browsing_notebook_outputs_and_tool_results() {
     let i = f.blocks.iter().position(|b| b.cell.is_none() && b.source == "Saved a conflict copy").unwrap();
     assert_eq!((f.blocks[i - 1].cell.as_deref(), f.blocks[i + 1].cell.as_deref()), (Some("c"), Some("p")));
     assert_eq!(f.blocks.iter().filter(|b| b.cell.as_deref() == Some("c") && b.output && b.source == "[image 4x4px]").count(), 2);
+    assert_eq!(d.output_text(&v.cells[0]), "[image 4x4px]\n[image 4x4px]\n**Held-out** score\nDataset: validation");
     let text = f.blocks.iter().map(|b| teleprint::plain(&b.text)).collect::<Vec<_>>().join("\n");
     assert!(text.contains("Held-out score") && !text.contains("<Markdown object>"));
     assert!(text.contains("Dataset: validation"));

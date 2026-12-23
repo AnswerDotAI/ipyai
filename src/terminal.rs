@@ -402,6 +402,8 @@ impl App {
             return Ok(false);
         }
         self.suggestion = Suggestion::None;
+        let fold = match (k.modifiers, k.code) { (M::CONTROL, K::Char('o')) => Some(0), (M::ALT, K::Char(c)) => c.to_digit(10), _ => None };
+        if let Some(i) = fold { display.toggle_digit(frame, i as usize); return Ok(false); }
         if k.modifiers == M::CONTROL && k.code == K::Char('t') {
             self.browse = if self.browse.is_some() { None } else {
                 let mut b = Browser::default();
@@ -429,8 +431,6 @@ impl App {
         }
         match (k.modifiers, k.code) {
             (M::CONTROL, K::Char('d')) if self.draft.text.is_empty() => return Ok(true),
-            (M::CONTROL, K::Char('o')) => { display.toggle_digit(frame, 0); }
-            (M::ALT, K::Char(c)) if c.is_ascii_digit() => { display.toggle_digit(frame, (c as u8 - b'0') as usize); }
             (M::ALT, K::Char('p')) => self.set_mode("prompt"),
             (M::ALT, K::Char('c')) => self.set_mode("code"),
             (M::ALT, K::Char('s')) => self.set_mode("shell"),
@@ -685,7 +685,7 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
 
 async fn batch(s: &mut Session, mut app: App) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut failed = false;
+    let (mut failed, mut display) = (false, Display::default());
     loop {
         tokio::select! {
             line = lines.next_line(), if app.busy.is_none() => {
@@ -698,7 +698,7 @@ async fn batch(s: &mut Session, mut app: App) -> Result<()> {
                 if let Some(done) = app.message(s, &msg).await?.1 {
                     failed |= matches!(done.reply, Reply::Failed(_));
                     if let Some(cell) = app.view.get(&done.cell) {
-                        let out = if cell.kind() == "prompt" { cell.reply() } else { cell.output_text() };
+                        let out = if cell.kind() == "prompt" { cell.reply() } else { display.output_text(cell) };
                         if !out.is_empty() { println!("{}", teleprint::plain(out.trim_end_matches('\n'))); }
                     }
                 }

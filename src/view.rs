@@ -36,28 +36,6 @@ impl Cell {
     pub fn reply(&self) -> String {
         self.draft.clone().unwrap_or_else(|| self.outputs().iter().find_map(|o| o["data"].get("text/markdown")).map(text).unwrap_or_default())
     }
-    pub fn output_text(&self) -> String {
-        let (mut out, mut last_stream) = (String::new(), false);
-        for o in self.outputs() {
-            let stream = o["output_type"] == "stream";
-            let s = match o["output_type"].as_str() {
-                Some("stream") => text(&o["text"]),
-                Some("error") => o["traceback"].as_array().filter(|a| !a.is_empty()).map(|a| a.iter().map(text).collect::<Vec<_>>().join("\n"))
-                    .unwrap_or_else(|| format!("{}: {}", text(&o["ename"]), text(&o["evalue"]))),
-                _ => {
-                    let d = &o["data"];
-                    if let Some(v) = d.get("text/markdown").or_else(|| d.get("text/plain")) { text(v) }
-                    else if let Some(d) = d.as_object() { d.keys().next().map(|mime| format!("[{mime}]")).unwrap_or_default() }
-                    else { String::new() }
-                }
-            };
-            if s.is_empty() { continue; }
-            if !(last_stream && stream) && !out.is_empty() && !out.ends_with('\n') { out.push('\n'); }
-            out.push_str(&s);
-            last_stream = stream;
-        }
-        out
-    }
 
     fn update(&mut self, op: &Value, parent: Option<&str>) {
         self.revision = revision();
@@ -124,11 +102,9 @@ impl View {
     pub fn code_outputs(&mut self, cells: Vec<Value>) -> bool {
         let mut changed = false;
         for mut row in cells {
-            if !saved_code(&row) || !row["metadata"].is_object() || !row["outputs"].is_array()
-                || !row.get("execution_count").is_some_and(|n| n.is_null() || n.is_u64()) { continue; }
             let Some(i) = row["id"].as_str().and_then(|id| self.pos(id)) else { continue; };
             let cell = &mut self.cells[i];
-            if !saved_code(&cell.raw) { continue; }
+            if !saved_code(&row) || !saved_code(&cell.raw) { continue; }
             if cell.raw["outputs"] != row["outputs"] || cell.raw["execution_count"] != row["execution_count"] {
                 cell.raw["outputs"] = row["outputs"].take();
                 cell.raw["execution_count"] = row["execution_count"].take();
