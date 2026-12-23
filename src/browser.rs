@@ -3,7 +3,9 @@ use regex::{Regex, RegexBuilder};
 use std::fmt::Write;
 use teleprint::tty::{KeyCode as K, KeyEvent, KeyModifiers as M};
 
-pub enum Action { Stay, Leave, Type, Fold(String), Expand(String), Skip(String), Edit(String, bool), Retry(String), Copy(String) }
+#[derive(PartialEq)]
+pub enum Edit { Source, Reply, Retry }
+pub enum Action { Stay, Leave, Type, Toggle(usize), Skip(String), Edit(String, Edit), Copy(String) }
 
 #[derive(Default)]
 pub enum Focus { #[default] Browse, Compose, Search(String) }
@@ -62,12 +64,12 @@ impl Browser {
         if let Some((i, _)) = lines(frame).nth(self.top) { self.key = Some(frame.blocks[i].key.clone()); }
     }
 
-    pub fn click<'a>(&mut self, frame: &'a Frame, row: usize) -> Option<&'a str> {
+    pub fn click<'a>(&mut self, frame: &'a Frame, row: usize) -> Option<&'a Block> {
         if row >= self.visible { return None; }
         let (i, _) = lines(frame).nth(self.top + row)?;
         let b = &frame.blocks[i];
         self.key = Some(b.key.clone());
-        b.foldable.then_some(&b.key)
+        Some(b)
     }
 
     fn find(&mut self, blocks: &[Block], reverse: bool) -> Action {
@@ -79,7 +81,7 @@ impl Browser {
             if pattern.is_match(&blocks[i].source) {
                 self.key = Some(blocks[i].key.clone());
                 self.reveal_match = true;
-                return Action::Expand(blocks[i].key.clone());
+                return if blocks[i].folded == Some(true) { Action::Toggle(i) } else { Action::Stay };
             }
         }
         self.feedback = "No match".into();
@@ -109,10 +111,10 @@ impl Browser {
         let Some(b) = blocks.get(i) else { return Action::Type };
         if k.modifiers.intersects(M::ALT | M::CONTROL) { return Action::Type; }
         match k.code {
-            K::Enter | K::Char(' ') => return if b.foldable { Action::Fold(b.key.clone()) } else { Action::Stay },
+            K::Enter | K::Char(' ') => return Action::Toggle(i),
             K::Char('h') => return b.cell.clone().map_or(Action::Stay, Action::Skip),
-            K::Char('e') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, b.output)),
-            K::Char('E' | 'r') => return b.cell.clone().map_or(Action::Stay, Action::Retry),
+            K::Char('e') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, if b.output { Edit::Reply } else { Edit::Source })),
+            K::Char('E' | 'r') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, Edit::Retry)),
             K::Char('y') => { self.feedback = "Copied selection".into(); return Action::Copy(b.source.clone()); }
             K::Up | K::Down if k.modifiers == M::SHIFT => {
                 let input = |&j: &usize| blocks[j].cell.is_some() && !blocks[j].output;

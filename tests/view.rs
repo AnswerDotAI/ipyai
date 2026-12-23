@@ -105,6 +105,6 @@ fn browsing_notebook_outputs_and_tool_results() {
     assert!(matches!(browser.key(&f, K::Char('y').into()), browser::Action::Copy(s) if s == md));
     let tool = |f: &display::Frame| teleprint::plain(&f.blocks.iter().find(|b| b.key == "p:tool:t").unwrap().text);
     assert!(!tool(&f).contains("42"));
-    assert!(d.toggle_digit(0));
+    assert!(d.toggle_digit(&f, 0));
     assert!(tool(&d.render(&v, 70, 20)).contains("42"));
 }
