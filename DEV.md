@@ -14,7 +14,7 @@ If part of a block has scrolled offscreen before a width change, teleprint leave
 
 Local diagnostics have no notebook cell ID. The transcript shows them beside the cells present when the notice arrived; they survive a notebook reload in the same session. Code tracebacks come from the saved output. The context meter reads the completed prompt's `execute_reply.metadata.context`; the client never counts tokens or queries a model catalog.
 
-On exit, ipyai closes its shell and asks Rustygate to flush the notebook through the contents API. Unparented gateway stderr carries save warnings, including the location of an external conflict copy. Show those warnings even when the final flush succeeds. For a kernel it started, ipyai checks for active work, other clients and terminals bound to the notebook. If it finds none, it requests Jupyter shutdown and waits for the process to stop. It avoids `DELETE /api/kernels/{id}`, which would also remove those terminals. Rustygate can list the stopped process as `dead` until the path is reopened.
+On exit, ipyai closes its shell and asks Rustygate to flush the notebook through the contents API. Unparented gateway stderr carries save warnings, including the location of an external conflict copy. Show those warnings even when the final flush succeeds. For a kernel it started, ipyai checks for active work, other clients and terminals bound to the notebook. If it finds none, it reads any remaining warnings and then deletes the kernel. `DELETE /api/kernels/{id}` closes the kernel's channels and also removes terminals bound to the notebook, so both checks come first.
 
 ## Tests
 

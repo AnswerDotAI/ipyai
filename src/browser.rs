@@ -1,6 +1,6 @@
-use crate::display::{Block, Frame};
+use crate::display::Block;
 use regex::{Regex, RegexBuilder};
-use std::fmt::Write;
+use std::{fmt::Write, mem};
 use teleprint::tty::{KeyCode as K, KeyEvent, KeyModifiers as M};
 
 #[derive(PartialEq)]
@@ -16,9 +16,7 @@ pub struct Browser {
     top: usize, visible: usize, total: usize, pub focus: Focus, pattern: Option<Regex>, backward: bool, reveal_match: bool, feedback: String,
 }
 
-fn lines(frame: &Frame) -> impl Iterator<Item = (usize, &str)> {
-    frame.blocks.iter().enumerate().flat_map(|(i, b)| b.text.split('\n').map(move |line| (i, line)))
-}
+fn lines(blocks: &[Block]) -> impl Iterator<Item = (usize, &str)> { blocks.iter().enumerate().flat_map(|(i, b)| b.text.split('\n').map(move |line| (i, line))) }
 
 fn pattern(query: &str) -> Option<Regex> {
     if query.is_empty() { return None; }
@@ -59,37 +57,31 @@ impl Browser {
         self.key.as_ref().and_then(|key| blocks.iter().position(|b| &b.key == key)).unwrap_or_else(|| blocks.len().saturating_sub(1))
     }
 
-    pub fn scroll(&mut self, frame: &Frame, rows: isize) {
+    fn select(&mut self, b: &Block) { self.key = Some(b.key.clone()); }
+
+    pub fn scroll(&mut self, blocks: &[Block], rows: isize) {
         self.top = self.top.saturating_add_signed(rows).min(self.total.saturating_sub(self.visible));
-        if let Some((i, _)) = lines(frame).nth(self.top) { self.key = Some(frame.blocks[i].key.clone()); }
+        if let Some((i, _)) = lines(blocks).nth(self.top) { self.select(&blocks[i]); }
     }
 
-    pub fn click<'a>(&mut self, frame: &'a Frame, row: usize) -> Option<&'a Block> {
+    pub fn click<'a>(&mut self, blocks: &'a [Block], row: usize) -> Option<&'a Block> {
         if row >= self.visible { return None; }
-        let (i, _) = lines(frame).nth(self.top + row)?;
-        let b = &frame.blocks[i];
-        self.key = Some(b.key.clone());
-        Some(b)
+        let (i, _) = lines(blocks).nth(self.top + row)?;
+        self.select(&blocks[i]);
+        Some(&blocks[i])
     }
 
     fn find(&mut self, blocks: &[Block], reverse: bool) -> Action {
         let Some(pattern) = &self.pattern else { return Action::Stay };
-        let start = self.index(blocks);
-        let n = blocks.len();
-        for delta in 1..=n {
-            let i = if reverse { (start + n - delta) % n } else { (start + delta) % n };
-            if pattern.is_match(&blocks[i].source) {
-                self.key = Some(blocks[i].key.clone());
-                self.reveal_match = true;
-                return if blocks[i].folded == Some(true) { Action::Toggle(i) } else { Action::Stay };
-            }
-        }
-        self.feedback = "No match".into();
-        Action::Stay
+        let (start, n) = (self.index(blocks), blocks.len());
+        let mut others = (1..=n).map(|delta| if reverse { (start + n - delta) % n } else { (start + delta) % n });
+        let Some(i) = others.find(|&i| pattern.is_match(&blocks[i].source)) else { self.feedback = "No match".into(); return Action::Stay; };
+        self.select(&blocks[i]);
+        self.reveal_match = true;
+        if blocks[i].folded == Some(true) { Action::Toggle(i) } else { Action::Stay }
     }
 
-    pub fn key(&mut self, frame: &Frame, k: KeyEvent) -> Action {
-        let blocks = &frame.blocks;
+    pub fn key(&mut self, blocks: &[Block], k: KeyEvent) -> Action {
         self.feedback.clear();
         if let Focus::Search(term) = &mut self.focus {
             match k.code {
@@ -117,18 +109,18 @@ impl Browser {
             K::Char('E' | 'r') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, Edit::Retry)),
             K::Char('y') => { self.feedback = "Copied selection".into(); return Action::Copy(b.source.clone()); }
             K::Up | K::Down if k.modifiers == M::SHIFT => {
-                let input = |&j: &usize| blocks[j].cell.is_some() && !blocks[j].output;
-                let idx = if k.code == K::Up { (0..i).rev().find(input) } else { (i + 1..blocks.len()).find(input) };
-                if let Some(idx) = idx { self.key = Some(blocks[idx].key.clone()); }
+                let input = |b: &&Block| b.cell.is_some() && !b.output;
+                let next = if k.code == K::Up { blocks[..i].iter().rfind(input) } else { blocks[i + 1..].iter().find(input) };
+                if let Some(b) = next { self.select(b); }
             }
-            K::Up | K::Char('k') => self.key = Some(blocks[i.saturating_sub(1)].key.clone()),
-            K::Down | K::Char('j') => self.key = Some(blocks[(i + 1).min(blocks.len() - 1)].key.clone()),
+            K::Up | K::Char('k') => self.select(&blocks[i.saturating_sub(1)]),
+            K::Down | K::Char('j') => self.select(blocks.get(i + 1).unwrap_or(b)),
             K::Home | K::Char('g') => {
-                self.key = Some(blocks[0].key.clone());
+                self.select(&blocks[0]);
                 self.top = 0;
             }
             K::End | K::Char('G') => self.key = None,
-            K::PageUp | K::PageDown => self.scroll(frame, self.visible.max(1) as isize * if k.code == K::PageUp { -1 } else { 1 }),
+            K::PageUp | K::PageDown => self.scroll(blocks, self.visible.max(1) as isize * if k.code == K::PageUp { -1 } else { 1 }),
             K::Char('/' | '?') => {
                 self.focus = Focus::Search(String::new());
                 self.backward = k.code == K::Char('?');
@@ -139,40 +131,39 @@ impl Browser {
         Action::Stay
     }
 
-    pub fn page(&mut self, frame: &Frame, width: u16, height: u16, tail: &str, cursor: Option<usize>) -> (String, Option<usize>) {
-        let selected = self.index(&frame.blocks);
-        let page = usize::from(height).saturating_sub(1 + teleprint::tail_height(tail, width, cursor));
-        let lines: Vec<_> = lines(frame).collect();
+    fn footer(&self, selected: Option<&Block>) -> String {
+        match (&self.focus, selected) {
+            (Focus::Search(query), _) => format!("{}{query}", if self.backward { '?' } else { '/' }), _ if !self.feedback.is_empty() => self.feedback.clone(),
+            (Focus::Compose, _) => "Esc to browse".into(),
+            (_, Some(Block { cell: Some(id), output, .. })) => format!("[{id}] {}  e edit  h skip  / find", if *output { "output" } else { "input" }),
+            (_, Some(_)) => "notice  y copy  / find".into(), (_, None) => "i compose  / find".into()
+        }
+    }
+
+    /// The visible rows, the footer and `tail`, with the cursor's position. `cursor` is its position in `tail`.
+    pub fn page(&mut self, blocks: &[Block], width: u16, height: u16, tail: &str, cursor: usize) -> (String, usize) {
+        let selected = self.index(blocks);
+        let page = usize::from(height).saturating_sub(1 + teleprint::tail_height(tail, width, Some(cursor)));
+        let lines: Vec<_> = lines(blocks).collect();
         self.total = lines.len();
         self.visible = self.total.min(page);
         let first = lines.partition_point(|&(i, _)| i < selected);
         let end = lines.partition_point(|&(i, _)| i <= selected);
-        if self.key.is_none() { self.top = self.total.saturating_sub(page); }
-        else if std::mem::take(&mut self.reveal_match) {
-            let gutter = width > 4 && frame.blocks[selected].cell.is_some();
-            let rel = lines[first..end].iter()
-                .position(|(_, l)| self.pattern.as_ref().is_some_and(|p| p.is_match(without_gutter(&teleprint::plain(l), gutter)))).unwrap_or(0);
-            self.top = first + rel;
+        if self.key.is_none() { self.top = self.total; }
+        else if mem::take(&mut self.reveal_match) && let Some(pattern) = &self.pattern {
+            let matches = |line: &str| pattern.is_match(without_gutter(&teleprint::plain(line), blocks[selected].gutter));
+            self.top = first + lines[first..end].iter().position(|(_, line)| matches(line)).unwrap_or(0);
         } else if self.top >= end { self.top = first; }
         else if first >= self.top + page { self.top = end.saturating_sub(page).min(first); }
         self.top = self.top.min(self.total.saturating_sub(page));
         let mut text = String::new();
         for (row, (i, line)) in lines.into_iter().enumerate().skip(self.top).take(page) {
-            text += &marked(line, row == first, self.pattern.as_ref(), width > 4 && frame.blocks[i].cell.is_some());
+            text += &marked(line, row == first, self.pattern.as_ref(), blocks[i].gutter);
             text.push('\n');
         }
-        let footer = if let Focus::Search(query) = &self.focus {
-            format!("{}{query}", if self.backward { '?' } else { '/' })
-        } else if !self.feedback.is_empty() { self.feedback.clone() }
-        else if matches!(self.focus, Focus::Compose) { "Esc to browse".into() }
-        else if let Some(b) = frame.blocks.get(selected) {
-            if let Some(id) = &b.cell { format!("[{id}] {}  e edit  h skip  / find", if b.output { "output" } else { "input" }) }
-            else { "notice  y copy  / find".into() }
-        } else { "i compose  / find".into() };
-        text += &teleprint::wrap(&footer, width).first().cloned().unwrap_or_default();
-        let search_cursor = matches!(self.focus, Focus::Search(_)).then_some(text.len());
+        text += &teleprint::wrap(&self.footer(blocks.get(selected)), width).first().cloned().unwrap_or_default();
+        let cursor = if matches!(self.focus, Focus::Search(_)) { text.len() } else { text.len() + 1 + cursor };
         text.push('\n');
-        let cursor = search_cursor.or(cursor.map(|i| text.len() + i));
         text += tail;
         (text, cursor)
     }

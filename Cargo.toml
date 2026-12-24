@@ -11,19 +11,19 @@ name = "ipyai"
 test = false
 
 [dependencies]
-aihist = "0.1.11"
+aihist = ">=0.1.11, <1"
 base64 = "0.22"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 jiff = "0.2"
-mdhtml2term = "0.1.4"
+mdhtml2term = ">=0.1.4, <1"
 regex = "1"
 rustpython-parser = { version = "0.4", default-features = false, features = ["num-bigint"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-teleprint = { version = "0.1.6", features = ["tty"] }
+teleprint = { version = ">=0.1.13, <1", features = ["tty"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "io-std", "io-util", "time"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }

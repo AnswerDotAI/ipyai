@@ -22,7 +22,7 @@ struct Added { added_ids: [String; 1] }
 struct Cells { path: String, cells: Vec<Value> }
 
 pub struct Session {
-    http: Client, headers: HeaderMap, kernel_url: String, messages_url: String, socket: Socket, sid: String, owned: bool, allow_stdin: bool,
+    http: Client, headers: HeaderMap, kernel_url: String, messages_url: String, socket: Socket, sid: String, owned: bool, pub interactive: bool,
     thinking: Option<bool>, pub path: String, pub cwd: String, pub shell: Option<crate::shell::Shell>, base: String, channels_url: String
 }
 
@@ -86,7 +86,7 @@ async fn connect_socket(endpoint: &str, headers: &HeaderMap) -> Result<Socket> {
 }
 
 impl Session {
-    pub async fn open(gateway: &Url, path: Option<&str>, token_file: Option<&Path>, allow_stdin: bool, thinking: Option<bool>) -> Result<Self> {
+    pub async fn open(gateway: &Url, path: Option<&str>, token_file: Option<&Path>, interactive: bool, thinking: Option<bool>) -> Result<Self> {
         ensure!(
             matches!(gateway.scheme(), "http" | "https") && gateway.has_host() && gateway.username().is_empty() && gateway.password().is_none()
                 && gateway.query().is_none() && gateway.fragment().is_none(),
@@ -114,7 +114,7 @@ impl Session {
             if owned { format!("could not connect to the kernel channels; new kernel {id} for {path} was left running") }
             else { format!("could not attach to kernel {id} for {path}") }
         })?;
-        Ok(Self { http, headers, base, kernel_url, messages_url, sid, socket, channels_url, owned, allow_stdin, thinking, path, cwd: String::new(), shell: None
+        Ok(Self { http, headers, base, kernel_url, messages_url, sid, socket, channels_url, owned, interactive, thinking, path, cwd: String::new(), shell: None
         })
     }
 
@@ -161,6 +161,11 @@ impl Session {
         let connection = connect_socket(&format!("{}/terminals/websocket/{name}", self.base), &self.headers).await;
         if connection.is_err() { self.close_terminal(name).await?; }
         connection
+    }
+
+    /// The terminals bound to the notebook at `path`
+    async fn terminals(&self, path: &str) -> Result<Vec<Value>> {
+        Ok(request(self.http.get(format!("{}/api/terminals", self.base)).query(&[("path", path)])).await?.json().await?)
     }
 
     pub async fn close_terminal(&self, name: &str) -> Result<()> { remove(self.http.delete(format!("{}/api/terminals/{name}", self.base))).await }
@@ -223,7 +228,7 @@ impl Session {
 
     pub async fn execute(&mut self, id: &str) -> Result<String> {
         let content =
-            json!({"cell_id": id, "silent": false, "store_history": true, "allow_stdin": self.allow_stdin, "stop_on_error": true, "user_expressions": {}});
+            json!({"cell_id": id, "silent": false, "store_history": true, "allow_stdin": self.interactive, "stop_on_error": true, "user_expressions": {}});
         self.send("shell", "execute_request", content, &json!({})).await
     }
 
@@ -269,33 +274,28 @@ impl Session {
 
     pub async fn interrupt(&self) -> Result<()> { request(self.http.post(format!("{}/interrupt", self.kernel_url))).await?; Ok(()) }
 
-    async fn finish_kernel(&mut self) -> Result<()> {
-        let Some(model) = self.kernel_model().await? else { return Ok(()); };
+    /// Save the notebook, and say whether to stop its kernel: this session started it and nothing else is using it.
+    async fn save(&self) -> Result<bool> {
+        let Some(model) = self.kernel_model().await? else { return Ok(false); };
         let path = model["path"].as_str().context("kernel has no bound notebook")?;
         // This metadata-only read flushes the notebook using Rustygate's own writer.
         let mut file = Url::parse(&format!("{}/api/contents", self.base))?;
         file.path_segments_mut().expect("HTTP URL").extend(path.split('/'));
         request(self.http.get(file)).await.context("saving the notebook")?;
-        if !self.owned || model["connections"] != 1 || model["execution_state"] != "idle" || !model["executions"].as_array().is_some_and(Vec::is_empty) {
-            return Ok(());
-        }
-        let terms: Vec<Value> = request(self.http.get(format!("{}/api/terminals", self.base)).query(&[("path", path)])).await?.json().await?;
-        if !terms.is_empty() { return Ok(()); }
-        // Gateway DELETE also destroys terminals bound to this notebook. Stop only the kernel process.
-        self.send("control", "shutdown_request", json!({"restart": false}), &json!({})).await?;
-        while self.kernel_model().await?.is_some_and(|m| m["execution_state"] != "dead") { tokio::time::sleep(Duration::from_millis(100)).await; }
-        Ok(())
+        let unused = model["connections"] == 1 && model["execution_state"] == "idle" && model["executions"].as_array().is_some_and(Vec::is_empty);
+        Ok(self.owned && unused && self.terminals(path).await?.is_empty())
     }
 
     pub async fn close(mut self) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(6), async {
             let term = match self.shell.take() { Some(sh) => self.close_terminal(&sh.name).await, None => Ok(()) };
-            let result = term.and(self.finish_kernel().await);
+            let unused = term.and(self.save().await);
             // The final contents flush can itself announce a saved conflict copy.
             if self.socket.close(None).await.is_ok() {
                 while let Ok(msg) = self.next().await { if let Some(warning) = notice(&msg) { eprintln!("{warning}"); } }
             }
-            result
-        }).await.with_context(|| format!("timed out closing {}; the kernel was not force-deleted", self.path))?
+            if unused? { remove(self.http.delete(&self.kernel_url)).await?; }
+            Ok(())
+        }).await.with_context(|| format!("timed out closing {}", self.path))?
     }
 }
