@@ -97,11 +97,11 @@ fn browsing_notebook_outputs_and_tool_results() {
     v.reload(&[code, prompt]);
     let mut d = display::Display::default();
     let f = d.render(&v, 70, 20);
-    let i = f.blocks.iter().position(|b| b.cell.is_none() && b.source == "Saved a conflict copy").unwrap();
-    assert_eq!((f.blocks[i - 1].cell.as_deref(), f.blocks[i + 1].cell.as_deref()), (Some("c"), Some("p")));
-    assert_eq!(f.blocks.iter().filter(|b| b.cell.as_deref() == Some("c") && b.output && b.source == "[image 4x4px]").count(), 2);
+    let i = f.iter().position(|b| b.cell.is_none() && b.source == "Saved a conflict copy").unwrap();
+    assert_eq!((f[i - 1].cell.as_deref(), f[i + 1].cell.as_deref()), (Some("c"), Some("p")));
+    assert_eq!(f.iter().filter(|b| b.cell.as_deref() == Some("c") && b.output && b.source == "[image 4x4px]").count(), 2);
     assert_eq!(d.output_text(&v.cells[0]), "[image 4x4px]\n[image 4x4px]\n**Held-out** score\nDataset: validation");
-    let text = f.blocks.iter().map(|b| teleprint::plain(&b.text)).collect::<Vec<_>>().join("\n");
+    let text = f.iter().map(|b| teleprint::plain(&b.text)).collect::<Vec<_>>().join("\n");
     assert!(text.contains("Held-out score") && !text.contains("<Markdown object>"));
     assert!(text.contains("Dataset: validation"));
     assert!(text.contains("Howard and Ruder (2018)"));
@@ -109,7 +109,7 @@ fn browsing_notebook_outputs_and_tool_results() {
     for c in "/Held-out".chars() { browser.key(&f, K::Char(c).into()); }
     browser.key(&f, K::Enter.into());
     assert!(matches!(browser.key(&f, K::Char('y').into()), browser::Action::Copy(s) if s == md));
-    let tool = |f: &display::Frame| teleprint::plain(&f.blocks.iter().find(|b| b.key == "p:tool:t").unwrap().text);
+    let tool = |f: &[display::Block]| teleprint::plain(&f.iter().find(|b| b.key == "p:tool:t").unwrap().text);
     assert!(!tool(&f).contains("42"));
     assert!(d.toggle_digit(&f, 0));
     assert!(tool(&d.render(&v, 70, 20)).contains("42"));

@@ -45,11 +45,13 @@ impl Suggestion {
         Self::Tip(signature(&data["application/json"]).unwrap_or_else(|| data["text/plain"].as_str().unwrap_or("No documentation at cursor").into()))
     }
 
-    pub fn cycle(&mut self, back: bool, draft: &mut Draft) {
-        let Self::Menu { choices, selected, start } = self else { return };
+    /// Puts the menu's next or previous choice in the draft. False without a menu.
+    pub fn cycle(&mut self, back: bool, draft: &mut Draft) -> bool {
+        let Self::Menu { choices, selected, start } = self else { return false };
         let n = choices.len();
         *selected = if back { (*selected + n - 1) % n } else { (*selected + 1) % n };
         draft.complete(*start, draft.cursor(), &choices[*selected]);
+        true
     }
 
     pub fn rows(&self, width: u16) -> Vec<String> {

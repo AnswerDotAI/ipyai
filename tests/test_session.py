@@ -13,11 +13,10 @@ def test_rustygate_dialog_session(ipyai, gateway, tmp_path):
         assign, result = cells()
         assert result['outputs'][0]['data']['text/plain']=='42'
 
-        previous = http.get('/api/kernels').json()
-        assert all(k['execution_state']=='dead' for k in previous)
+        assert http.get('/api/kernels').json() == []
         opened = http.post('/api/kernels', json={'path':'work.ipynb'}).raise_for_status()
         kid = opened.json()['id']
-        assert opened.status_code==201 and all(k['id']!=kid for k in previous)
+        assert opened.status_code==201
         run = submit(f":run {assign['id']}\nx += 1\n1/0\nx * 7\n")
         assert run.returncode != 0 and 'ZeroDivisionError' in run.stdout and run.stdout.splitlines()[-1] == '49'
         assert http.get(f'/api/kernels/{kid}').is_success

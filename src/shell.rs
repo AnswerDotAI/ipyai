@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
@@ -48,11 +48,8 @@ impl Capture {
 
     fn finish(&mut self, screen: &Screen) -> String {
         if !screen.alternate_screen() { screen.write_contents_formatted_basic(&mut self.output, Full(&mut self.format)).unwrap(); }
-        let text: String = basic_formatted_to_plain(&self.output).collect();
-        self.output.clear();
-        self.format = Default::default();
         self.stage = Stage::Idle;
-        text.trim_end_matches('\n').to_owned()
+        basic_formatted_to_plain(&self.output).collect::<String>().trim_end_matches('\n').to_owned()
     }
 }
 
@@ -122,6 +119,16 @@ impl Shell {
         Ok(())
     }
 
+    /// Types `cmd` at the prompt, grouped if it has several lines.
+    async fn submit(&mut self, cmd: &str) -> Result<()> {
+        let (screen, capture) = self.vt.screen_and_callbacks_mut();
+        // A syntax error returns straight to the prompt without a command-start mark.
+        capture.begin(screen, Stage::Submitted);
+        let cmd = cmd.trim_end_matches('\n');
+        let script = if cmd.contains('\n') { format!("{{\n{cmd}\n}}\r") } else { format!("{cmd}\r") };
+        self.send(json!(["stdin", script])).await
+    }
+
     async fn relay(&mut self, tty: &mut Tty) -> Result<End> {
         let (w, h) = tty.size()?;
         self.resize(w, h).await?;
@@ -136,18 +143,13 @@ impl Shell {
             if let Some((text, ec)) = self.vt.callbacks_mut().finished.take() && let Some(p) = self.pending.take() { return Ok(End::Recorded(p.id, text, ec)); }
             if self.vt.callbacks().at_prompt && let Some(cmd) = self.pending.as_mut().and_then(|p| p.unsent.take()) {
                 tty.alternate(true)?;
-                let (screen, capture) = self.vt.screen_and_callbacks_mut();
-                // A syntax error returns straight to the prompt without a command-start mark.
-                capture.begin(screen, Stage::Submitted);
-                let cmd = cmd.trim_end_matches('\n');
-                let script = if cmd.contains('\n') { format!("{{\n{cmd}\n}}\r") } else { format!("{cmd}\r") };
-                self.send(json!(["stdin", script])).await?;
+                self.submit(&cmd).await?;
             }
             tokio::select! {
                 frame = self.ws.next() => {
-                    let m = frame.context("terminal WebSocket ended without a disconnect")??;
-                    if m.is_close() { return Ok(End::Exited(None)); }
-                    let Message::Text(data) = m else { continue };
+                    let data = match frame.context("terminal WebSocket ended without a disconnect")?? {
+                        Message::Text(data) => data, Message::Close(_) => return Ok(End::Exited(None)), _ => continue
+                    };
                     let f: Value = serde_json::from_str(&data)?;
                     match f[0].as_str() {
                         Some("stdout") => self.stdout(f[1].as_str().context("invalid terminal stdout")?, directly_attached, tty)?,
@@ -160,18 +162,13 @@ impl Shell {
                     RawEvent::Resize(w, h) => self.resize(w, h).await?,
                     RawEvent::Input(0) => return Ok(End::Detached),
                     RawEvent::Input(n) => {
-                        let split = keys[..n].iter().position(|b| *b == 0x1d);
-                        let input = &keys[..split.unwrap_or(n)];
+                        let detach = keys[..n].iter().position(|b| *b == 0x1d);
+                        let input = &keys[..detach.unwrap_or(n)];
                         if directly_attached && !input.is_empty() { self.vt.callbacks_mut().at_prompt = false; }
                         utf8.extend_from_slice(input);
-                        let complete = match str::from_utf8(&utf8) {
-                            Err(e) if e.error_len().is_none() => e.valid_up_to(), _ => utf8.len()
-                        };
-                        if complete > 0 {
-                            self.send(json!(["stdin", String::from_utf8_lossy(&utf8[..complete])])).await?;
-                            utf8.drain(..complete);
-                        }
-                        if split.is_some() { return Ok(End::Detached); }
+                        let text = take_text(&mut utf8);
+                        if !text.is_empty() { self.send(json!(["stdin", text])).await?; }
+                        if detach.is_some() { return Ok(End::Detached); }
                     }
                 }
             }
@@ -179,16 +176,26 @@ impl Shell {
     }
 }
 
+/// Takes the text from `bytes`, leaving a character whose last bytes haven't arrived.
+fn take_text(bytes: &mut Vec<u8>) -> String {
+    let n = match str::from_utf8(bytes) { Err(e) if e.error_len().is_none() => e.valid_up_to(), _ => bytes.len() };
+    let text = String::from_utf8_lossy(&bytes[..n]).into_owned();
+    bytes.drain(..n);
+    text
+}
+
 enum End { Detached, Exited(Option<i32>), Recorded(String, String, i32) }
 
 pub async fn enter(s: &mut Session, tty: &mut Tty, cmd: Option<&str>, target: Option<String>) -> Result<()> {
-    let (w, h) = tty.size()?;
     if let Some(sh) = &s.shell {
         ensure!(
             cmd.is_none() || (sh.pending.is_none() && sh.vt.callbacks().at_prompt),
             "terminal has unfinished input or a foreground command; use :shell to return to it"
         );
-    } else { s.shell = Some(Shell::open(s, w, h).await?); }
+    } else {
+        let (w, h) = tty.size()?;
+        s.shell = Some(Shell::open(s, w, h).await?);
+    }
     if let Some(cmd) = cmd {
         let id = s.save_input("shell", cmd, target.as_deref()).await?;
         s.shell.as_mut().unwrap().pending = Some(Pending { id, unsent: Some(cmd.into()) });
@@ -198,28 +205,21 @@ pub async fn enter(s: &mut Session, tty: &mut Tty, cmd: Option<&str>, target: Op
     tty.write("\x1b[0m\x1b[?1l\x1b>\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h")?;
     tty.alternate(false)?;
     tty.write("\x1b[?2004h")?;
-    let (id, text, code, cwd) = match result {
+    let exit = match result {
         Ok(End::Detached) => return Ok(()),
-        Ok(End::Recorded(id, text, ec)) => (Some(id), text, Some(ec), Some(sh.vt.callbacks().cwd.clone())),
-        ended => {
-            let mut sh = s.shell.take().unwrap();
-            let close = s.close_terminal(&sh.name).await;
-            let ec = match ended {
-                Ok(End::Exited(ec)) => ec,
-                Err(e) => {
-                    close?;
-                    bail!(e);
-                }
-                _ => unreachable!(),
-            };
-            close?;
-            let (screen, capture) = sh.vt.screen_and_callbacks_mut();
-            let output = if sh.pending.as_ref().is_some_and(|p| p.unsent.is_some()) { "[shell exited before running the command]".into() }
-            else { capture.finish(screen) };
-            (sh.pending.map(|p| p.id), output, ec, None)
+        Ok(End::Recorded(id, text, code)) => {
+            let cwd = sh.vt.callbacks().cwd.clone();
+            s.save_shell_output(&id, &text, Some(code)).await?;
+            return s.set_cwd(&cwd).await;
         }
+        Ok(End::Exited(code)) => Ok(code),
+        Err(e) => Err(e),
     };
-    if let Some(id) = id { s.save_shell_output(&id, &text, code).await?; }
-    if let Some(cwd) = cwd && !cwd.is_empty() && cwd != s.cwd { s.set_cwd(&cwd).await?; }
-    Ok(())
+    let mut sh = s.shell.take().unwrap();
+    s.close_terminal(&sh.name).await?;
+    let code = exit?;
+    let Some(p) = sh.pending else { return Ok(()) };
+    let (screen, capture) = sh.vt.screen_and_callbacks_mut();
+    let output = if p.unsent.is_some() { "[shell exited before running the command]".into() } else { capture.finish(screen) };
+    s.save_shell_output(&p.id, &output, code).await
 }

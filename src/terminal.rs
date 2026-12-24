@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::{HashSet, VecDeque}, future::Future, io::{self, IsTerminal}, pin::Pin, time::Duration};
+use std::{borrow::Cow, collections::{HashSet, VecDeque}, future::Future, mem, pin::Pin, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -8,7 +8,7 @@ use teleprint::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::{browser::{Action, Browser, Edit, Focus}, display::{Display, Frame}, editor::Draft, gateway::Session, suggestions::Suggestion, view::{Cell, View}};
+use crate::{browser::{Action, Browser, Edit, Focus}, display::{Block, Display}, editor::Draft, gateway::Session, suggestions::Suggestion, view::{Cell, View}};
 
 const HELP: &str = "Alt-C code  Alt-P prompt  Alt-S shell  .prompt  ;code  !shell  Ctrl-T transcript  Ctrl-C interrupt\n:note TEXT   :run / :skip / :delete / :edit / :retry ID   :quit";
 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -17,8 +17,13 @@ struct Input { header: Value, prompt: String, password: bool, draft: Draft }
 struct Query { id: String, source: String, pos: usize, enter: bool }
 type Fim = Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>>;
 struct ModeBar { row: usize, hits: Vec<(std::ops::Range<usize>, &'static str)> }
-struct Command { text: String, target: Option<String> }
-enum ShellCmd { Open(Command), Waiting(String, Command), Ready(Command) }
+impl ModeBar {
+    fn mode_at(&self, row: usize, col: u16) -> Option<&'static str> {
+        self.hits.iter().find(|(cols, _)| row == self.row && cols.contains(&col.into())).map(|(_, mode)| *mode)
+    }
+}
+/// A command for the notebook's shell. A new shell first asks the kernel for its directory, and `cwd_request` is that request until its reply.
+struct ShellCmd { text: String, target: Option<String>, cwd_request: Option<String> }
 
 enum Reply { Pending, Ok, Failed(Option<(String, String)>) }
 struct Run { cell: String, id: String, reply: Reply, idle: bool, unanswered: Option<String> }
@@ -74,15 +79,26 @@ struct App {
     browse: Option<Browser>, fence_index: Option<(String, usize)>, context: Option<String>, spin: usize
 }
 
+impl Input {
+    /// The prompt with the answer so far, which a password hides, and the cursor's position
+    fn line(&self) -> (String, usize) {
+        let Self { prompt, draft, .. } = self;
+        if !self.password { return (format!("{prompt}{}", draft.text), prompt.len() + draft.pos); }
+        (prompt.clone() + &"•".repeat(draft.text.chars().count()), prompt.len() + draft.cursor() * '•'.len_utf8())
+    }
+}
+
 fn text<'a>(v: &'a Value, field: &str) -> &'a str { v[field].as_str().unwrap_or_default() }
 fn message_type(m: &Value) -> &str { m["header"]["msg_type"].as_str().or(m["msg_type"].as_str()).unwrap_or_default() }
 
 impl App {
     fn set_mode(&mut self, mode: &'static str) {
-        self.history = None;
-        self.edit = None;
+        (self.history, self.edit, self.query, self.fim, self.suggestion) = (None, None, None, None, Suggestion::None);
         self.mode = mode;
     }
+
+    /// Whether an `Enter` is waiting for the kernel to say that the code is complete
+    fn submitting(&self) -> bool { self.query.as_ref().is_some_and(|q| q.enter) }
 
     fn new(cells: &[Value]) -> Self {
         Self { view: View::new(cells), dirty_code: HashSet::new(), mode: "code", draft: Draft::default(), busy: None, shell: None, edit: None, query: None,
@@ -92,8 +108,10 @@ impl App {
 
     async fn input(&mut self, s: &mut Session, kind: &str, content: &str, replace: Option<String>) -> Result<()> {
         if kind == "shell" {
+            ensure!(s.interactive, "an interactive shell needs a TTY; use :code !command for kernel-captured shell output");
             ensure!(replace.is_none() || !content.trim().is_empty(), "empty shell command");
-            self.shell = Some(ShellCmd::Open(Command { text: content.into(), target: replace }));
+            let cwd_request = if s.shell.is_none() { Some(s.request_cwd().await?) } else { None };
+            self.shell = Some(ShellCmd { text: content.into(), target: replace, cwd_request });
         } else {
             let cell = s.save_input(kind, content, replace.as_deref()).await?;
             if matches!(kind, "code" | "prompt") { self.busy = Some(Run::start(s, cell, (kind == "prompt").then(|| content.into())).await?); }
@@ -198,26 +216,32 @@ impl App {
         (bar, ModeBar { row, hits })
     }
 
-    fn tail(&self, width: u16) -> (String, Option<usize>, Option<ModeBar>) {
-        if let Some(i) = &self.input {
-            let pos = i.prompt.len() + if i.password { i.draft.cursor() * '•'.len_utf8() } else { i.draft.pos };
-            let answer = if i.password { "•".repeat(i.draft.text.chars().count()) } else { i.draft.text.clone() };
-            return (format!("{}{answer}", i.prompt), Some(pos), None);
-        }
-        let mut rows = self.suggestion.rows(width);
-        let hint = if let Some((id, edit)) = &self.edit {
-            Some(match edit {
+    fn hint(&self) -> Option<String> {
+        if let Some((id, edit)) = &self.edit {
+            return Some(match edit {
                 Edit::Retry => format!("retry {id} (discards later cells)"), Edit::Reply => format!("edit reply {id}"), Edit::Source => format!("edit {id}")
-            })
-        } else if self.shell.is_some() { Some("opening shell; Ctrl-C cancels".into()) }
-        else if self.mode == "note" { Some("[note]".into()) }
-        else { None };
-        if let Some(s) = hint { rows.extend(teleprint::wrap(&format!("\x1b[33m{s}\x1b[0m"), width)); }
+            });
+        }
+        if self.shell.is_some() { return Some("opening shell; Ctrl-C cancels".into()); }
+        (self.mode == "note").then(|| "[note]".into())
+    }
+
+    /// The rows below the transcript and the cursor's position in them
+    fn tail(&self, width: u16) -> (String, usize, Option<ModeBar>) {
+        if let Some(i) = &self.input { let (line, pos) = i.line(); return (line, pos, None); }
+        let mut rows = self.suggestion.rows(width);
+        if let Some(s) = self.hint() { rows.extend(teleprint::wrap(&format!("\x1b[33m{s}\x1b[0m"), width)); }
         let (bar, status) = self.mode_bar(rows.len());
         rows.push(teleprint::wrap(&bar, width).into_iter().next().unwrap_or_default());
         let mut tail = rows.join("\n");
+        let pos = self.push_draft(&mut tail);
+        (tail, pos, Some(status))
+    }
+
+    /// Adds the prompt, the draft and any ghost text. Returns the cursor's position.
+    fn push_draft(&self, tail: &mut String) -> usize {
         let (glyph, color) = crate::display::input_mark(self.mode);
-        tail += &format!("\n\x1b[{color}m{glyph}{glyph}{glyph} \x1b[0m");
+        *tail += &format!("\n\x1b[{color}m{glyph}{glyph}{glyph} \x1b[0m");
         let cont = format!("\n\x1b[{color}m··· \x1b[0m");
         let spans = if self.mode == "code" && !self.draft.text.starts_with(':') && route(&self.draft.text, self.mode).0 == "code" {
             mdhtml2term::highlight_spans(&self.draft.text, "python")
@@ -227,14 +251,14 @@ impl App {
         let (mut remaining, mut right) = (self.draft.pos, String::new());
         for (style, s) in spans {
             let n = s.len().min(remaining);
-            push_span(&mut tail, &s[..n], &style, &cont);
+            push_span(tail, &s[..n], &style, &cont);
             push_span(&mut right, &s[n..], &style, &cont);
             remaining -= n;
         }
         let pos = tail.len();
-        if let Some(ghost) = self.ghost() { push_span(&mut tail, &ghost, "\x1b[2m", &cont); }
-        tail += &right;
-        (tail, Some(pos), Some(status))
+        if let Some(ghost) = self.ghost() { push_span(tail, &ghost, "\x1b[2m", &cont); }
+        *tail += &right;
+        pos
     }
 
     async fn send_draft(&mut self, s: &mut Session) -> Result<bool> {
@@ -255,58 +279,59 @@ impl App {
         Ok(self.view.code_outputs(s.code_outputs(&ids).await?))
     }
 
+    /// Drops what was waiting for a kernel that has gone, and says why.
+    fn kernel_lost(&mut self, notice: String) {
+        (self.shell, self.query, self.input) = (None, None, None);
+        if let Some(r) = &mut self.busy { (r.reply, r.idle) = (Reply::Failed(None), true); }
+        self.view.notice(notice);
+    }
+
+    /// Uses the kernel's answer about the draft, unless the draft has changed since.
+    async fn answer(&mut self, s: &mut Session, kind: &str, c: &Value) -> Result<bool> {
+        let q = self.query.take().unwrap();
+        if self.draft.text != q.source || self.draft.pos != q.pos { return Ok(false); }
+        match kind {
+            "is_complete_reply" if c["status"] == "incomplete" => {
+                self.draft.insert("\n");
+                if self.queued.is_empty() { self.draft.insert(text(c, "indent")); }
+            }
+            "is_complete_reply" => { self.send_draft(s).await?; }
+            "complete_reply" => self.suggestion = Suggestion::completions(c, &mut self.draft),
+            "inspect_reply" => self.suggestion = Suggestion::inspection(c),
+            _ => (),
+        }
+        Ok(true)
+    }
+
+    /// Applies a gateway message. Returns whether to redraw, and the run that it finished.
     async fn message(&mut self, s: &mut Session, m: &Value) -> Result<(bool, Option<Run>)> {
         if let Some(warning) = crate::gateway::notice(m) { self.view.notice(warning); return Ok((true, None)); }
         if let Some(id) = self.view.dirty_code(m) { self.dirty_code.insert(id.into()); }
-        let mut redraw = self.view.apply(m);
+        let applied = self.view.apply(m);
         let parent = text(&m["parent_header"], "msg_id");
         let c = &m["content"];
         let own = self.busy.as_mut().filter(|r| r.id == parent);
-        match (text(m, "channel"), message_type(m)) {
-            ("iopub", "stream") if c["name"] == "markdown" && c["text"].as_str().is_some_and(|s| !s.is_empty()) => {
-                if let Some(r) = own { r.unanswered = None; }
-            }
-            ("shell", "execute_reply") if matches!(&self.shell, Some(ShellCmd::Waiting(id, _)) if id == parent) => {
-                if let Some(ShellCmd::Waiting(_, cmd)) = self.shell.take() {
-                    match crate::gateway::reply_cwd(c) {
-                        Ok(cwd) => {
-                            s.cwd = cwd.into();
-                            self.shell = Some(ShellCmd::Ready(cmd));
-                        }
-                        Err(e) => self.view.notice(format!("Could not open shell in kernel's directory: {e}")),
-                    }
-                }
-                redraw = true;
-            }
-            ("stdin", "input_request") => {
-                self.browse = None;
-                self.input = Some(Input { header: m["header"].clone(), prompt: text(c, "prompt").into(), password: c["password"].as_bool() == Some(true),
-                    draft: Draft::default() });
-                redraw = true;
+        let redraw = match (text(m, "channel"), message_type(m)) {
+            ("iopub", "stream") if c["name"] == "markdown" && !text(c, "text").is_empty() => { if let Some(r) = own { r.unanswered = None; } false }
+            ("iopub", "status") if c["execution_state"] == "idle" => { if let Some(r) = own { r.idle = true; } false }
+            ("iopub", "status") if c["execution_state"] == "dead" || c["execution_state"] == "restarting" => {
+                self.kernel_lost(format!("Kernel {}", text(c, "execution_state")));
+                true
             }
             ("iopub", "execution_lost") => {
                 self.view.reload(&s.cells().await?);
-                self.shell = None;
-                self.query = None;
-                self.input = None;
-                self.view.notice(format!("{}; request not replayed", text(c, "error")));
-                if let Some(r) = &mut self.busy {
-                    r.reply = Reply::Failed(None);
-                    r.idle = true;
-                }
-                redraw = true;
+                self.kernel_lost(format!("{}; request not replayed", text(c, "error")));
+                true
             }
-            ("iopub", "status") if c["execution_state"] == "idle" => { if let Some(r) = own { r.idle = true; } }
-            ("iopub", "status") if c["execution_state"] == "dead" || c["execution_state"] == "restarting" => {
-                self.view.notice(format!("Kernel {}", text(c, "execution_state")));
-                self.shell = None;
-                if let Some(r) = &mut self.busy {
-                    r.reply = Reply::Failed(None);
-                    r.idle = true;
+            ("shell", "execute_reply") if let Some(cmd) = self.shell.as_mut().filter(|cmd| cmd.cwd_request.as_deref() == Some(parent)) => {
+                match crate::gateway::reply_cwd(c) {
+                    Ok(cwd) => (s.cwd, cmd.cwd_request) = (cwd.into(), None),
+                    Err(e) => {
+                        self.shell = None;
+                        self.view.notice(format!("Could not open shell in kernel's directory: {e}"));
+                    }
                 }
-                self.query = None;
-                self.input = None;
-                redraw = true;
+                true
             }
             ("shell", "execute_reply") => {
                 if let Some(r) = own {
@@ -320,28 +345,56 @@ impl App {
                             .map(|(used, max)| format!("ctx {used}/{max} ({}%)", u128::from(used) * 100 / u128::from(max)));
                     }
                 }
+                false
             }
-            ("shell", kind) if self.query.as_ref().is_some_and(|q| q.id == parent) => {
-                let q = self.query.take().unwrap();
-                if self.draft.text != q.source || self.draft.pos != q.pos { return Ok((redraw, None)); }
-                match kind {
-                    "is_complete_reply" if c["status"] == "incomplete" => {
-                        self.draft.insert("\n");
-                        if self.queued.is_empty() { self.draft.insert(text(c, "indent")); }
-                    }
-                    "is_complete_reply" => { self.send_draft(s).await?; }
-                    "complete_reply" => self.suggestion = Suggestion::completions(c, &mut self.draft),
-                    "inspect_reply" => self.suggestion = Suggestion::inspection(c),
-                    _ => (),
-                }
-                redraw = true;
+            ("shell", kind) if self.query.as_ref().is_some_and(|q| q.id == parent) => self.answer(s, kind, c).await?,
+            ("stdin", "input_request") => {
+                self.browse = None;
+                self.input =
+                    Some(Input { header: m["header"].clone(), prompt: text(c, "prompt").into(), password: c["password"] == true, draft: Draft::default() });
+                true
             }
-            _ => (),
+            _ => false,
+        };
+        let done = self.busy.take_if(|r| r.idle && !matches!(r.reply, Reply::Pending));
+        if let Some(run) = &done {
+            self.input = None;
+            if !self.dirty_code.is_empty() { self.refresh_code(s).await?; }
+            if let Some(message) = run.unreported_error(&self.view) { self.view.notice(message); }
         }
-        let done = if self.busy.as_ref().is_some_and(|r| !matches!(r.reply, Reply::Pending) && r.idle) { self.input = None; self.busy.take() } else { None };
-        if done.is_some() && !self.dirty_code.is_empty() { self.refresh_code(s).await?; }
-        if let Some(message) = done.as_ref().and_then(|r| r.unreported_error(&self.view)) { self.view.notice(message); }
-        Ok((redraw || done.is_some(), done))
+        Ok((applied || redraw || done.is_some(), done))
+    }
+
+    /// Opens the channels again after `err` and reloads the notebook. Requests aren't sent again.
+    async fn reconnect(&mut self, s: &mut Session, err: anyhow::Error) -> Result<()> {
+        s.reconnect().await.map_err(|e| anyhow!("{err}; could not reconnect: {e}"))?;
+        self.view.reload(&s.cells().await?);
+        self.dirty_code.clear();
+        let model = s.model().await?;
+        self.busy = self.busy.take().and_then(|mut r| {
+            model["executions"].as_array()?.iter().find(|e| e["id"] == r.id)?;
+            // The shell reply may have fallen in the gap. This execution's idle still follows the save.
+            if matches!(r.reply, Reply::Pending) { r.reply = Reply::Ok; }
+            r.unanswered = None;
+            Some(r)
+        });
+        (self.query, self.shell, self.input) = (None, None, None);
+        self.queued.clear();
+        self.view.notice("Reconnected. Notebook reloaded; no request was replayed.");
+        Ok(())
+    }
+
+    fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(i) = &mut self.input { i.draft.insert(&text); }
+        else if self.submitting() {
+            self.queued.push_back(Event::Paste(text));
+        } else if let Some(Focus::Search(term)) = self.browse.as_mut().map(|b| &mut b.focus) { term.push_str(&text); } else {
+            if let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
+            self.draft.insert(&text);
+            (self.history, self.query) = (None, None);
+        }
+        (self.suggestion, self.fim) = (Suggestion::None, None);
     }
 }
 
@@ -358,29 +411,26 @@ fn edit_key(d: &mut Draft, k: KeyEvent) {
 }
 
 impl App {
-    async fn key(&mut self, s: &mut Session, tty: &mut Tty, display: &mut Display, frame: &Frame, k: KeyEvent) -> Result<bool> {
+    /// `Ctrl-C`: interrupts the kernel if it's working, and otherwise clears the draft.
+    async fn cancel(&mut self, s: &Session) -> Result<()> {
+        (self.shell, self.suggestion) = (None, Suggestion::None);
+        self.queued.clear();
+        if self.busy.is_none() && self.input.is_none() { (self.draft, self.edit, self.query) = (Draft::default(), None, None); return Ok(()); }
+        s.interrupt().await?;
+        if self.input.take().is_none() && self.draft.text.is_empty() && self.edit.is_none()
+            && let Some(prompt) = self.busy.as_mut().and_then(|r| r.unanswered.take()) {
+                self.mode = "prompt";
+                self.draft.set(prompt);
+            }
+        Ok(())
+    }
+
+    /// Handles a key. Returns true to quit.
+    async fn key(&mut self, s: &mut Session, screen: &mut Screen, k: KeyEvent) -> Result<bool> {
         if k.kind == KeyEventKind::Release { return Ok(false); }
         self.fim = None;
         if !matches!(k.code, K::Up | K::Down) { self.history = None; }
-        if k.modifiers == M::CONTROL && k.code == K::Char('c') {
-            self.shell = None;
-            self.suggestion = Suggestion::None;
-            self.queued.clear();
-            if self.busy.is_some() || self.input.is_some() {
-                s.interrupt().await?;
-                if self.input.is_none() && self.draft.text.is_empty() && self.edit.is_none()
-                    && let Some(prompt) = self.busy.as_mut().and_then(|r| r.unanswered.take()) {
-                        self.mode = "prompt";
-                        self.draft.set(prompt);
-                    }
-                self.input = None;
-            } else {
-                self.draft = Draft::default();
-                self.edit = None;
-                self.query = None;
-            }
-            return Ok(false);
-        }
+        if k.modifiers == M::CONTROL && k.code == K::Char('c') { self.cancel(s).await?; return Ok(false); }
         if let Some(i) = &mut self.input {
             if k.code == K::Enter {
                 s.input_reply(&i.header, &i.draft.text).await?;
@@ -388,47 +438,44 @@ impl App {
             } else { edit_key(&mut i.draft, k); }
             return Ok(false);
         }
-        if self.query.as_ref().is_some_and(|q| q.enter) { self.queued.push_back(Event::Key(k)); return Ok(false); }
-        let in_composer = self.browse.as_ref().is_none_or(|b| matches!(b.focus, Focus::Compose));
-        if in_composer && matches!(self.suggestion, Suggestion::Menu { .. }) {
-            match k.code {
-                K::Tab | K::BackTab => { self.suggestion.cycle(k.code == K::BackTab, &mut self.draft); return Ok(false); }
-                K::Enter => { self.suggestion = Suggestion::None; return Ok(false); } _ => ()
+        if self.submitting() { self.queued.push_back(Event::Key(k)); return Ok(false); }
+        let composing = self.browse.as_ref().is_none_or(|b| matches!(b.focus, Focus::Compose));
+        if composing {
+            if matches!(k.code, K::Tab | K::BackTab) && self.suggestion.cycle(k.code == K::BackTab, &mut self.draft) { return Ok(false); }
+            if k.code == K::Enter && matches!(self.suggestion, Suggestion::Menu { .. }) { self.suggestion = Suggestion::None; return Ok(false); }
+            if (matches!(k.code, K::Right | K::End) || (k.modifiers == M::CONTROL && k.code == K::Char('e'))) && let Some(g) = self.ghost() {
+                self.draft.insert(&g);
+                self.suggestion = Suggestion::None;
+                return Ok(false);
             }
-        }
-        if in_composer && (matches!(k.code, K::Right | K::End) || (k.modifiers == M::CONTROL && k.code == K::Char('e'))) && let Some(g) = self.ghost() {
-            self.draft.insert(&g);
-            self.suggestion = Suggestion::None;
-            return Ok(false);
         }
         self.suggestion = Suggestion::None;
         let fold = match (k.modifiers, k.code) { (M::CONTROL, K::Char('o')) => Some(0), (M::ALT, K::Char(c)) => c.to_digit(10), _ => None };
-        if let Some(i) = fold { display.toggle_digit(frame, i as usize); return Ok(false); }
+        if let Some(i) = fold { screen.display.toggle_digit(&screen.blocks, i as usize); return Ok(false); }
         if k.modifiers == M::CONTROL && k.code == K::Char('t') {
-            self.browse = if self.browse.is_some() { None } else {
-                let mut b = Browser::default();
-                if self.edit.is_some() { b.focus = Focus::Compose; }
-                Some(b)
-            };
+            self.browse = self.browse.is_none().then(Browser::default);
+            if self.edit.is_some() && let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
             return Ok(false);
         }
-        if let Some(b) = &mut self.browse && in_composer && k.code == K::Esc {
-            b.focus = Focus::Browse;
-            if matches!(self.edit.take(), Some((_, Edit::Reply | Edit::Source))) { self.draft.set(String::new()); }
-            self.query = None;
-            return Ok(false);
-        }
-        if let Some(b) = &mut self.browse && !in_composer {
-            let action = b.key(frame, k);
-            let to_composer = matches!(action, Action::Type);
-            match action {
-                Action::Stay => (), Action::Leave => self.browse = None, Action::Type => b.focus = Focus::Compose,
-                Action::Toggle(i) => { display.toggle(&frame.blocks[i]); } Action::Skip(id) => s.toggle_skip(&id).await?,
+        if let Some(b) = &mut self.browse && !composing {
+            match b.key(&screen.blocks, k) {
+                Action::Type => { b.focus = Focus::Compose; return self.compose(s, &mut screen.tty, k).await; } Action::Leave => self.browse = None,
+                Action::Toggle(i) => { screen.display.toggle(&screen.blocks[i]); } Action::Skip(id) => s.toggle_skip(&id).await?,
                 Action::Edit(id, edit) if self.busy.is_none() => self.begin_edit(&id, edit)?,
-                Action::Copy(source) => tty.write(&format!("\x1b]52;c;{}\x07", STANDARD.encode(source)))?, _ => ()
+                Action::Copy(source) => screen.tty.write(&format!("\x1b]52;c;{}\x07", STANDARD.encode(source)))?, Action::Stay | Action::Edit(..) => ()
             }
-            if !to_composer { return Ok(false); }
+            return Ok(false);
         }
+        self.compose(s, &mut screen.tty, k).await
+    }
+
+    /// The runnable fences of the latest reply, with its cell's ID
+    async fn fences(&self, s: &Session) -> Result<(String, Vec<String>)> {
+        let Some(cell) = self.view.cells.iter().rev().find(|c| c.kind() == "prompt") else { return Ok(Default::default()) };
+        Ok((cell.id().into(), s.fences(cell.id()).await?))
+    }
+
+    async fn compose(&mut self, s: &mut Session, tty: &mut Tty, k: KeyEvent) -> Result<bool> {
         match (k.modifiers, k.code) {
             (M::CONTROL, K::Char('d')) if self.draft.text.is_empty() => return Ok(true),
             (M::ALT, K::Char('p')) => self.set_mode("prompt"),
@@ -440,6 +487,7 @@ impl App {
                 edit_external(tty, &mut self.draft, self.mode)?;
             }
             (_, K::Esc) => {
+                if let Some(b) = &mut self.browse { b.focus = Focus::Browse; }
                 if let Some((_, edit)) = self.edit.take() && edit != Edit::Retry { self.draft.set(String::new()); }
                 self.query = None;
             }
@@ -462,24 +510,19 @@ impl App {
                 self.fim = Some(Box::pin(s.fim(id, self.mode, pfx, sfx)));
             }
             (m, K::Char(c)) if m.contains(M::ALT) && (c == 'W' || (m.contains(M::SHIFT) && c.is_ascii_digit()) || "!@#$%^&*(".contains(c)) => {
-                if let Some(cell) = self.view.cells.iter().rev().find(|c| c.kind() == "prompt") {
-                    let fences = s.fences(cell.id()).await?;
-                    let n = c.to_digit(10).map(|n| n as usize).or_else(|| "!@#$%^&*(".find(c).map(|n| n + 1));
-                    if c == 'W' {
-                        self.draft.insert(&fences.join("\n"));
-                    } else if let Some(code) = n.and_then(|i| i.checked_sub(1)).and_then(|i| fences.get(i)) { self.draft.insert(code); }
-                }
+                let (_, fences) = self.fences(s).await?;
+                if c == 'W' {
+                    self.draft.insert(&fences.join("\n"));
+                } else if let Some(code) = "123456789".find(c).or_else(|| "!@#$%^&*(".find(c)).and_then(|i| fences.get(i)) { self.draft.insert(code); }
             }
             (m, K::Up | K::Down) if m.contains(M::ALT | M::SHIFT) => {
-                if let Some(cell) = self.view.cells.iter().rev().find(|c| c.kind() == "prompt") {
-                    let fences = s.fences(cell.id()).await?;
-                    if !fences.is_empty() {
-                        let n = fences.len();
-                        let old = self.fence_index.as_ref().filter(|(id, _)| id == cell.id());
-                        let i = old.map_or(if k.code == K::Up { 0 } else { n - 1 }, |(_, i)| if k.code == K::Up { (i + 1) % n } else { (i + n - 1) % n });
-                        self.draft.set(fences[i].clone());
-                        self.fence_index = Some((cell.id().to_string(), i));
-                    }
+                let (id, fences) = self.fences(s).await?;
+                let (n, up) = (fences.len(), k.code == K::Up);
+                if n > 0 {
+                    let at = self.fence_index.as_ref().filter(|(old, _)| *old == id).map_or(if up { n - 1 } else { 0 }, |(_, i)| *i);
+                    let i = (at + if up { 1 } else { n - 1 }) % n;
+                    self.draft.set(fences[i].clone());
+                    self.fence_index = Some((id, i));
                 }
             }
             (m, K::Up | K::Down) => {
@@ -514,37 +557,32 @@ fn edit_external(tty: &mut Tty, draft: &mut Draft, mode: &str) -> Result<()> {
 }
 
 impl App {
-    fn mouse(&mut self, m: MouseEvent, screen: &Transcript, display: &mut Display, frame: &Frame, status: Option<&ModeBar>, width: u16) -> Result<bool> {
+    /// Handles a mouse event. Returns whether to redraw.
+    fn mouse(&mut self, m: MouseEvent, screen: &mut Screen) -> Result<bool> {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let up = m.kind == MouseEventKind::ScrollUp;
-                if let Some(b) = &mut self.browse { b.scroll(frame, if up { -3 }
-                else { 3 }); }
-                else if !up || self.input.is_some() { return Ok(false); }
+                let rows = if m.kind == MouseEventKind::ScrollUp { -3 } else { 3 };
+                if let Some(b) = &mut self.browse { b.scroll(&screen.blocks, rows); }
+                else if rows > 0 || self.input.is_some() { return Ok(false); }
                 else if let Some(pane) = std::env::var_os("TMUX_PANE") {
                     let r = std::process::Command::new("tmux").args(["copy-mode", "-eu", "-t"]).arg(pane).output()?;
                     ensure!(r.status.success(), "tmux copy-mode: {}", String::from_utf8_lossy(&r.stderr).trim());
                     return Ok(false);
                 } else { self.browse = Some(Browser::default()); }
             }
-            MouseEventKind::Down(MouseButton::Left) if self.input.is_none() && !self.query.as_ref().is_some_and(|q| q.enter) => {
+            MouseEventKind::Down(MouseButton::Left) if self.input.is_none() && !self.submitting() => {
                 let (_, y) = cursor_position()?;
-                match (screen.hit(m.row as isize - y as isize), status) {
-                    (Some(Hit::Block(key)), _) if width > 4 && m.column < 3 => {
-                        return Ok(frame.blocks.iter().find(|b| b.key == key).is_some_and(|b| display.toggle(b)));
+                let hit = screen.browser.as_ref().unwrap_or(&screen.main).hit(m.row as isize - y as isize);
+                match (hit, &screen.bar) {
+                    (Some(Hit::Block(key)), _) if m.column < 3 => {
+                        return Ok(screen.blocks.iter().find(|b| b.gutter && b.key == key).is_some_and(|b| screen.display.toggle(b)));
                     }
-                    (Some(Hit::Tail(row)), Some(bar)) if row == bar.row => {
-                        if let Some((_, mode)) = bar.hits.iter().find(|(range, _)| range.contains(&m.column.into())) {
-                            self.set_mode(mode);
-                            self.query = None;
-                            self.suggestion = Suggestion::None;
-                            self.fim = None;
-                            if let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
-                        }
+                    (Some(Hit::Tail(row)), Some(bar)) if let Some(mode) = bar.mode_at(row, m.column) => {
+                        self.set_mode(mode);
+                        if let Some(b) = &mut self.browse { b.focus = Focus::Compose; }
                     }
-                    (Some(Hit::Tail(row)), _) if self.browse.is_some() => {
-                        let b = self.browse.as_mut().unwrap();
-                        if let Some(block) = b.click(frame, row) { display.toggle(block); }
+                    (Some(Hit::Tail(row)), _) if let Some(b) = &mut self.browse => {
+                        if let Some(block) = b.click(&screen.blocks, row) { screen.display.toggle(block); }
                     }
                     _ => return Ok(false),
                 }
@@ -555,65 +593,82 @@ impl App {
     }
 }
 
+/// The terminal and what it shows. The browser has its own transcript, on the alternate screen.
+struct Screen { tty: Tty, cols: u16, rows: u16, display: Display, blocks: Vec<Block>, main: Transcript, browser: Option<Transcript>, bar: Option<ModeBar> }
+
+impl Screen {
+    fn open() -> Result<Self> {
+        let mut tty = Tty::open()?;
+        tty.mouse(true)?;
+        let (cols, rows) = tty.size()?;
+        Ok(Self { tty, cols, rows, display: Display::default(), blocks: vec![], main: Transcript::new(cols, rows), browser: None, bar: None })
+    }
+
+    /// Lays out the notebook again, for the browser if it's open.
+    fn layout(&mut self, app: &App) -> Result<()> {
+        if self.browser.is_some() != app.browse.is_some() {
+            self.tty.alternate(app.browse.is_some())?;
+            self.browser = app.browse.as_ref().map(|_| Transcript::new(self.cols, self.rows));
+            self.display.invalidate_images();
+        }
+        self.blocks = self.display.render(&app.view, self.cols, self.rows);
+        let images = mem::take(&mut self.display.transmissions);
+        if !images.is_empty() { self.tty.write(&images)?; }
+        Ok(())
+    }
+
+    fn draw(&mut self, app: &mut App) -> Result<()> {
+        let (tail, cursor, bar) = app.tail(self.cols);
+        self.bar = bar;
+        let update = if let (Some(b), Some(browser)) = (&mut app.browse, &mut self.browser) {
+            let (page, cursor) = b.page(&self.blocks, self.cols, self.rows, &tail, cursor);
+            if let Some(bar) = &mut self.bar { bar.row += b.tail_start(); }
+            browser.sync_at(self.cols, self.rows, &[], &page, Some(cursor))
+        } else {
+            let blocks = self.blocks.iter().map(|b| (b.key.as_str(), b.source.as_str(), b.text.as_str()));
+            self.main.sync_projected_at(self.cols, self.rows, blocks, &tail, Some(cursor))
+        };
+        Ok(self.tty.write(&update)?)
+    }
+
+    /// Gives the terminal to the notebook's shell until it detaches.
+    async fn shell(&mut self, s: &mut Session, app: &mut App, cmd: ShellCmd) -> Result<()> {
+        self.tty.mouse(false)?;
+        if self.browser.is_some() {
+            self.tty.alternate(false)?;
+            app.browse = None;
+        }
+        let text = (!cmd.text.is_empty()).then_some(cmd.text.as_str());
+        if let Err(e) = crate::shell::enter(s, &mut self.tty, text, cmd.target).await { app.view.notice(format!("{e:#}")); }
+        self.tty.mouse(true)?;
+        (self.cols, self.rows) = self.tty.size()?;
+        Ok(())
+    }
+}
+
 async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
-    let mut tty = Tty::open()?;
-    tty.mouse(true)?;
-    let (mut cols, mut rows) = tty.size()?;
-    let mut display = Display::default();
-    let mut frame = Frame::default();
-    let mut main = Transcript::new(cols, rows);
-    let mut browser = None;
-    let mut mode_bar = None;
+    let mut screen = Screen::open()?;
     let mut redraw = true;
-    let mut ticked = false;
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_refresh = tokio::time::Instant::now();
     loop {
-        match app.shell.take() {
-            Some(ShellCmd::Open(cmd)) if s.shell.is_none() => { app.shell = Some(ShellCmd::Waiting(s.request_cwd().await?, cmd)); }
-            Some(ShellCmd::Open(cmd) | ShellCmd::Ready(cmd)) => {
-                tty.mouse(false)?;
-                if browser.is_some() {
-                    tty.alternate(false)?;
-                    app.browse = None;
-                }
-                if let Err(e) = crate::shell::enter(s, &mut tty, (!cmd.text.is_empty()).then_some(cmd.text.as_str()), cmd.target).await {
-                    app.view.notice(format!("{e:#}"));
-                }
-                tty.mouse(true)?;
-                (cols, rows) = tty.size()?;
-                redraw = true;
-            }
-            state => app.shell = state,
+        if let Some(cmd) = app.shell.take_if(|cmd| cmd.cwd_request.is_none()) {
+            screen.shell(s, &mut app, cmd).await?;
+            redraw = true;
         }
         if redraw {
-            if browser.is_some() != app.browse.is_some() {
-                tty.alternate(app.browse.is_some())?;
-                browser = app.browse.as_ref().map(|_| Transcript::new(cols, rows));
-                display.invalidate_images();
-            }
-            frame = display.render(&app.view, cols, rows);
-            if !frame.transmissions.is_empty() { tty.write(&std::mem::take(&mut frame.transmissions))?; }
+            screen.layout(&app)?;
+            screen.draw(&mut app)?;
         }
-        if redraw || ticked {
-            ticked = false;
-            let (tail, cursor, status) = app.tail(cols);
-            mode_bar = status;
-            if let Some(b) = &mut app.browse {
-                let active = browser.as_mut().unwrap();
-                let (page, cursor) = b.page(&frame, cols, rows, &tail, cursor);
-                if let Some(bar) = &mut mode_bar { bar.row += b.tail_start(); }
-                tty.write(&active.sync_at(cols, rows, &[], &page, cursor))?;
-            } else { tty.write(&main.sync_projected_at(cols, rows, frame.projection(), &tail, cursor))?; }
-        }
-        let queued = if app.query.as_ref().is_some_and(|q| q.enter) { None } else { app.queued.pop_front() };
+        redraw = true;
+        let queued = if app.submitting() { None } else { app.queued.pop_front() };
         let event = if let Some(event) = queued { event } else {
             tokio::select! {
                 _ = ticks.tick(), if app.busy.is_some() && app.input.is_none() => {
                     app.spin = (app.spin + 1) % SPINNER.len();
+                    screen.draw(&mut app)?;
                     redraw = false;
-                    ticked = true;
                     continue;
                 }
                 _ = tokio::time::sleep_until(next_refresh), if !app.dirty_code.is_empty() => {
@@ -624,62 +679,23 @@ async fn interactive(s: &mut Session, mut app: App) -> Result<()> {
                 suggestion = async { app.fim.as_mut().unwrap().await }, if app.fim.is_some() => {
                     app.fim = None;
                     match suggestion { Ok(Some(s)) => app.suggestion = Suggestion::Ghost(s), Ok(None) => (), Err(e) => app.view.notice(e.to_string()) }
-                    redraw = true;
                     continue;
                 }
                 msg = s.next() => {
-                    match msg {
-                        Ok(msg) => redraw = app.message(s, &msg).await?.0,
-                        Err(err) => {
-                            s.reconnect().await.map_err(|e| anyhow!("{err}; could not reconnect: {e}"))?;
-                            app.view.reload(&s.cells().await?);
-                            app.dirty_code.clear();
-                            let model = s.model().await?;
-                            app.busy = app.busy.take().and_then(|mut r| {
-                                model["executions"].as_array()?.iter().find(|e| e["id"] == r.id)?;
-                                // The shell reply may have fallen in the gap. This execution's idle still follows the save.
-                                if matches!(r.reply, Reply::Pending) { r.reply = Reply::Ok; }
-                                r.unanswered = None;
-                                Some(r)
-                            });
-                            app.query = None; app.shell = None; app.input = None; app.queued.clear();
-                            app.view.notice("Reconnected. Notebook reloaded; no request was replayed.");
-                            redraw = true;
-                        }
-                    }
+                    redraw = match msg { Ok(msg) => app.message(s, &msg).await?.0, Err(err) => { app.reconnect(s, err).await?; true } };
                     continue;
                 }
-                event = tty.events.next() => { let Some(event) = event.transpose()? else { break }; event }
+                event = screen.tty.events.next() => event?,
             }
         };
-        redraw = true;
         match event {
-            Event::Key(k) => match app.key(s, &mut tty, &mut display, &frame, k).await {
-                Ok(true) => break, Ok(false) => (), Err(e) => app.view.notice(format!("{e:#}"))
-            },
-            Event::Mouse(m) => match app.mouse(m, browser.as_ref().unwrap_or(&main), &mut display, &frame, mode_bar.as_ref(), cols) {
-                Ok(dirty) => redraw = dirty, Err(e) => app.view.notice(format!("{e:#}"))
-            },
-            Event::Paste(text) => {
-                let text = text.replace("\r\n", "\n").replace('\r', "\n");
-                if let Some(i) = &mut app.input { i.draft.insert(&text); }
-                else if app.query.as_ref().is_some_and(|q| q.enter) {
-                    app.queued.push_back(Event::Paste(text));
-                } else if let Some(Focus::Search(term)) = app.browse.as_mut().map(|b| &mut b.focus) { term.push_str(&text); } else {
-                    if let Some(b) = &mut app.browse { b.focus = Focus::Compose; }
-                    app.draft.insert(&text);
-                    app.history = None;
-                    app.query = None;
-                }
-                app.suggestion = Suggestion::None;
-                app.fim = None;
-            }
-            Event::Resize(w, h) => (cols, rows) = (w, h),
-            _ => redraw = false,
+            Event::Key(k) => match app.key(s, &mut screen, k).await { Ok(true) => break, Ok(false) => (), Err(e) => app.view.notice(format!("{e:#}")) },
+            Event::Mouse(m) => match app.mouse(m, &mut screen) { Ok(dirty) => redraw = dirty, Err(e) => app.view.notice(format!("{e:#}")) },
+            Event::Paste(text) => app.paste(&text), Event::Resize(w, h) => (screen.cols, screen.rows) = (w, h), _ => redraw = false
         }
     }
-    tty.alternate(false)?;
-    tty.write(&main.finish())?;
+    screen.tty.alternate(false)?;
+    screen.tty.write(&screen.main.finish())?;
     Ok(())
 }
 
@@ -691,7 +707,6 @@ async fn batch(s: &mut Session, mut app: App) -> Result<()> {
             line = lines.next_line(), if app.busy.is_none() => {
                 let Some(line) = line? else { break };
                 if app.submit(s, &line).await? { break; }
-                ensure!(app.shell.is_none(), "an interactive shell needs a TTY; use :code !command for kernel-captured shell output");
             }
             msg = s.next() => {
                 let msg = msg?;
@@ -714,5 +729,5 @@ async fn batch(s: &mut Session, mut app: App) -> Result<()> {
 pub async fn run(s: &mut Session, prompt: bool) -> Result<()> {
     let mut app = App::new(&s.cells().await?);
     if prompt { app.mode = "prompt"; }
-    if io::stdin().is_terminal() && io::stdout().is_terminal() { interactive(s, app).await } else { batch(s, app).await }
+    if s.interactive { interactive(s, app).await } else { batch(s, app).await }
 }
