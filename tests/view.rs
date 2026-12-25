@@ -5,7 +5,7 @@ mod display;
 #[path = "../src/view.rs"] mod view;
 
 use serde_json::{Value, json};
-use teleprint::tty::KeyCode as K;
+use teleprint::tty::{KeyCode as K, KeyEvent, KeyModifiers as M};
 use view::View;
 
 fn event(id: &str, run: &str, kind: &str, content: Value) -> Value {
@@ -106,7 +106,11 @@ fn browsing_notebook_outputs_and_tool_results() {
     assert!(text.contains("Dataset: validation"));
     assert!(text.contains("Howard and Ruder (2018)"));
     let mut browser = browser::Browser::default();
-    for c in "/Held-out".chars() { browser.key(&f, K::Char(c).into()); }
+    assert!(matches!(browser.key(&f, KeyEvent::new(K::Char('q'), M::CONTROL)), browser::Action::Type));
+    assert!(matches!(browser.key(&f, KeyEvent::new(K::Char('i'), M::CONTROL)), browser::Action::Type));
+    for c in "/Held".chars() { browser.key(&f, K::Char(c).into()); }
+    browser.key(&f, KeyEvent::new(K::Char('u'), M::CONTROL));
+    for c in "-out".chars() { browser.key(&f, K::Char(c).into()); }
     browser.key(&f, K::Enter.into());
     assert!(matches!(browser.key(&f, K::Char('y').into()), browser::Action::Copy(s) if s == md));
     let tool = |f: &[display::Block]| teleprint::plain(&f.iter().find(|b| b.key == "p:tool:t").unwrap().text);
