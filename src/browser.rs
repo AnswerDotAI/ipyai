@@ -83,11 +83,12 @@ impl Browser {
 
     pub fn key(&mut self, blocks: &[Block], k: KeyEvent) -> Action {
         self.feedback.clear();
+        let modded = k.modifiers.intersects(M::ALT | M::CONTROL);
         if let Focus::Search(term) = &mut self.focus {
             match k.code {
                 K::Esc => self.focus = Focus::Browse,
                 K::Backspace => { term.pop(); }
-                K::Char(c) => term.push(c),
+                K::Char(c) if !modded => term.push(c),
                 K::Enter => {
                     self.pattern = pattern(term);
                     self.focus = Focus::Browse;
@@ -97,38 +98,40 @@ impl Browser {
             }
             return Action::Stay;
         }
-        let i = self.index(blocks);
-        if k.code == K::Esc || k.code == K::Char('q') { return Action::Leave; }
+        if k.code == K::Esc { return Action::Leave; }
+        if modded { return Action::Type; }
+        if k.code == K::Char('q') { return Action::Leave; }
         if k.code == K::Char('i') { self.focus = Focus::Compose; return Action::Stay; }
+        let i = self.index(blocks);
         let Some(b) = blocks.get(i) else { return Action::Type };
-        if k.modifiers.intersects(M::ALT | M::CONTROL) { return Action::Type; }
         match k.code {
-            K::Enter | K::Char(' ') => return Action::Toggle(i),
-            K::Char('h') => return b.cell.clone().map_or(Action::Stay, Action::Skip),
-            K::Char('e') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, if b.output { Edit::Reply } else { Edit::Source })),
-            K::Char('E' | 'r') => return b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, Edit::Retry)),
-            K::Char('y') => { self.feedback = "Copied selection".into(); return Action::Copy(b.source.clone()); }
+            K::Enter | K::Char(' ') => Action::Toggle(i),
+            K::Char('h') => b.cell.clone().map_or(Action::Stay, Action::Skip),
+            K::Char('e') => b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, if b.output { Edit::Reply } else { Edit::Source })),
+            K::Char('E' | 'r') => b.cell.clone().map_or(Action::Stay, |id| Action::Edit(id, Edit::Retry)),
+            K::Char('y') => { self.feedback = "Copied selection".into(); Action::Copy(b.source.clone()) }
             K::Up | K::Down if k.modifiers == M::SHIFT => {
                 let input = |b: &&Block| b.cell.is_some() && !b.output;
-                let next = if k.code == K::Up { blocks[..i].iter().rfind(input) } else { blocks[i + 1..].iter().find(input) };
-                if let Some(b) = next { self.select(b); }
+                if let Some(b) = if k.code == K::Up { blocks[..i].iter().rfind(input) } else { blocks[i + 1..].iter().find(input) } { self.select(b); }
+                Action::Stay
             }
-            K::Up | K::Char('k') => self.select(&blocks[i.saturating_sub(1)]),
-            K::Down | K::Char('j') => self.select(blocks.get(i + 1).unwrap_or(b)),
+            K::Up | K::Char('k') => { self.select(&blocks[i.saturating_sub(1)]); Action::Stay }
+            K::Down | K::Char('j') => { self.select(blocks.get(i + 1).unwrap_or(b)); Action::Stay }
             K::Home | K::Char('g') => {
                 self.select(&blocks[0]);
                 self.top = 0;
+                Action::Stay
             }
-            K::End | K::Char('G') => self.key = None,
-            K::PageUp | K::PageDown => self.scroll(blocks, self.visible.max(1) as isize * if k.code == K::PageUp { -1 } else { 1 }),
+            K::End | K::Char('G') => { self.key = None; Action::Stay }
+            K::PageUp | K::PageDown => { self.scroll(blocks, self.visible.max(1) as isize * if k.code == K::PageUp { -1 } else { 1 }); Action::Stay }
             K::Char('/' | '?') => {
                 self.focus = Focus::Search(String::new());
                 self.backward = k.code == K::Char('?');
+                Action::Stay
             }
-            K::Char('n' | 'N') => return self.find(blocks, self.backward ^ (k.code == K::Char('N'))),
-            _ => return Action::Type,
+            K::Char('n' | 'N') => self.find(blocks, self.backward ^ (k.code == K::Char('N'))),
+            _ => Action::Type,
         }
-        Action::Stay
     }
 
     fn footer(&self, selected: Option<&Block>) -> String {
