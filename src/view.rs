@@ -1,8 +1,6 @@
 //! A terminal's view of a bound notebook. Only the gateway changes the notebook.
 use serde_json::Value;
 
-use aihist::output::text_str as text;
-
 fn saved_code(cell: &Value) -> bool { cell["cell_type"] == "code" && !aihist::cells::is_prompt(cell) }
 
 fn revision() -> usize {
@@ -33,9 +31,7 @@ impl Cell {
     pub fn skipped(&self) -> bool { aihist::cells::truthy(&self.raw["metadata"]["skipped"]) }
     pub fn streaming(&self) -> bool { self.draft.is_some() }
     pub fn outputs(&self) -> &[Value] { self.raw["outputs"].as_array().map(Vec::as_slice).unwrap_or_default() }
-    pub fn reply(&self) -> String {
-        self.draft.clone().unwrap_or_else(|| self.outputs().iter().find_map(|o| o["data"].get("text/markdown")).map(text).unwrap_or_default())
-    }
+    pub fn reply(&self) -> String { self.draft.clone().unwrap_or_else(|| aihist::cells::saved_reply(&self.raw)) }
 
     fn update(&mut self, op: &Value, parent: Option<&str>) {
         self.revision = revision();
@@ -67,7 +63,7 @@ impl Cell {
                 }
                 if self.prompt_run.as_deref() != Some(p) { return false; }
                 let Some(draft) = &mut self.draft else { return false; };
-                draft.push_str(&text(&c["text"]));
+                draft.push_str(&nbmini::text_str(&c["text"]));
             }
             "status" if c["execution_state"] == "idle" && self.prompt_run.as_deref() == Some(p) => { return self.draft.take().is_some(); }
             _ => return false,
