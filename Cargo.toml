@@ -11,13 +11,14 @@ name = "ipyai"
 test = false
 
 [dependencies]
-aihist = ">=0.1.11, <1"
+aihist = { version = ">=0.3.0, <1", default-features = false }
 base64 = "0.22"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 jiff = "0.2"
 mdhtml2term = ">=0.1.4, <1"
+nbmini = ">=0.1.0, <1"
 regex = "1"
 rustpython-parser = { version = "0.4", default-features = false, features = ["num-bigint"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

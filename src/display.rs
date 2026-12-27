@@ -1,6 +1,7 @@
 //! Notebook content as keyed terminal blocks. Folding is local; source and outputs remain untouched.
 use crate::view::{Cell, View};
-use aihist::{output::text_str, reply};
+use aihist::reply;
+use nbmini::{output, text_str};
 use serde_json::Value;
 use std::{collections::HashMap, mem};
 use teleprint::{kitty, plain, wrap};
@@ -118,10 +119,11 @@ impl Display {
                     ("error", plain(&s), wrap(&s, width), Fold::Never)
                 }
                 "display_data" | "execute_result" => {
+                    let img_of = |o: &Value| output::image_payload(o).filter(|(m, _)| matches!(*m, "image/png" | "image/jpeg")).map(|(_, s)| s);
                     let data = &o["data"];
-                    if let Some(img) = image_payload(o) {
+                    if let Some(img) = img_of(o) {
                         // A cell can both display a figure and return it.
-                        let displayed = |o: &Value| o["output_type"] == "display_data" && image_payload(o).as_ref() == Some(&img);
+                        let displayed = |o: &Value| o["output_type"] == "display_data" && img_of(o).as_deref() == Some(img.as_str());
                         if typ == "execute_result" && outputs.iter().any(displayed) { continue; }
                         let (src, rows) = self.image(img, width);
                         ("image", src, rows, Fold::Never)
@@ -213,13 +215,6 @@ fn reply_parts(c: &Cell, width: u16) -> Vec<Part> {
         let fold = if section.code || pending { Fold::Tall } else { Fold::Never };
         (!rows.is_empty()).then(|| Part::new(c, &format!("r{i}"), src.into(), rows, "reply", fold))
     }).collect()
-}
-
-fn image_payload(o: &Value) -> Option<String> {
-    let data = &o["data"];
-    let mut s = text_str(data.get("image/png").or_else(|| data.get("image/jpeg"))?);
-    s.retain(|c| !c.is_ascii_whitespace());
-    Some(s)
 }
 
 fn value_text(v: &Value) -> String { match v { Value::Null => String::new(), Value::String(s) => s.clone(), _ => v.to_string() } }

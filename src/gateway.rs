@@ -66,16 +66,6 @@ fn auth_headers(file: Option<&Path>) -> Result<HeaderMap> {
     Ok(headers)
 }
 
-fn buffered_envelope(frame: &[u8]) -> Result<Value> {
-    // Jupyter puts the JSON envelope first, then optional raw buffers (e.g. widget state).
-    let mut words = frame.chunks_exact(4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
-    let count = words.next().filter(|n| *n > 0).context("missing notebook frame parts")?;
-    let start = words.next().context("missing notebook frame offset")?;
-    let end = if count == 1 { frame.len() } else { words.next().context("missing notebook buffer offset")? };
-    ensure!(count < frame.len() / 4 && start == 4 * (count + 1), "invalid notebook frame header");
-    Ok(serde_json::from_slice(frame.get(start..end).context("invalid notebook frame offsets")?)?)
-}
-
 async fn connect_socket(endpoint: &str, headers: &HeaderMap) -> Result<Socket> {
     let mut url = Url::parse(endpoint)?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
@@ -265,8 +255,13 @@ impl Session {
     pub async fn next(&mut self) -> Result<Value> {
         while let Some(frame) = self.socket.next().await {
             match frame? {
-                Message::Text(text) => return Ok(serde_json::from_str(&text)?), Message::Binary(frame) => return buffered_envelope(&frame),
-                Message::Close(_) => break, _ => ()
+                Message::Text(text) => return Ok(serde_json::from_str(&text)?),
+                Message::Binary(frame) => {
+                    let (body, _) = nbmini::decode_ws_frame(&frame).map_err(anyhow::Error::msg)?;
+                    return Ok(serde_json::from_slice(&frame[body])?);
+                }
+                Message::Close(_) => break,
+                _ => (),
             }
         }
         bail!("notebook channels closed")
