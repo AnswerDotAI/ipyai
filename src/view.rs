@@ -1,7 +1,7 @@
 //! A terminal's view of a bound notebook. Only the gateway changes the notebook.
 use serde_json::Value;
 
-fn saved_code(cell: &Value) -> bool { cell["cell_type"] == "code" && !aihist::cells::is_prompt(cell) }
+fn saved_code(cell: &Value) -> bool { aihist::cells::kind(cell) == aihist::cells::CellKind::Code }
 
 fn revision() -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +20,7 @@ impl Cell {
     fn new(raw: Value, saw_add: bool) -> Self { Self { raw, revision: revision(), prompt_run: None, draft: None, saw_add } }
 
     pub fn id(&self) -> &str { self.raw["id"].as_str().unwrap_or_default() }
-    pub fn kind(&self) -> &'static str { aihist::cells::kind(&self.raw) }
+    pub fn kind(&self) -> &'static str { aihist::cells::kind(&self.raw).as_str() }
     pub fn source(&self) -> String { aihist::cells::content(&self.raw) }
     pub fn input_mode(&self) -> &'static str { if self.kind() == "code" && self.raw["metadata"]["ipyai_shell"] == true { "shell" } else { self.kind() } }
     pub fn input_text(&self) -> String {
