@@ -24,7 +24,7 @@ rustpython-parser = { version = "0.4", default-features = false, features = ["nu
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-teleprint = { version = ">=0.1.13, <1", features = ["tty"] }
+teleprint = { version = ">=0.1.15, <1", features = ["tty"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "io-std", "io-util", "time"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }

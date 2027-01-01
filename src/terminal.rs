@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use teleprint::{
-    Hit, Transcript, tty::{Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind, Tty, cursor_position}
+    Entry, Hit, Transcript, tty::{Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind, Tty, cursor_position}
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -623,10 +623,10 @@ impl Screen {
         let update = if let (Some(b), Some(browser)) = (&mut app.browse, &mut self.browser) {
             let (page, cursor) = b.page(&self.blocks, self.cols, self.rows, &tail, cursor);
             if let Some(bar) = &mut self.bar { bar.row += b.tail_start(); }
-            browser.sync_at(self.cols, self.rows, &[], &page, Some(cursor))
+            browser.sync_at(self.cols, self.rows, None::<Entry>, &page, Some(cursor))
         } else {
-            let blocks = self.blocks.iter().map(|b| (b.key.as_str(), b.source.as_str(), b.text.as_str()));
-            self.main.sync_projected_at(self.cols, self.rows, blocks, &tail, Some(cursor))
+            let blocks = self.blocks.iter().map(|b| Entry { key: &b.key, source: &b.source, text: &b.text });
+            self.main.sync_at(self.cols, self.rows, blocks, &tail, Some(cursor))
         };
         Ok(self.tty.write(&update)?)
     }
